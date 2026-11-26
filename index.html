@@ -626,7 +626,7 @@ const CONFIG = {
 <script>
 (function(){
 "use strict";
-const VERSION = "2.35.0";
+const VERSION = "2.35.1";
 const BUILD_DATE = "2026-10-31";
 const TZ = "Asia/Seoul";
 const SETUP_SQL = "-- 남위례 햇살집 · 서버 설정 SQL (Supabase → SQL Editor에 통째로 붙여넣고 Run)\n-- 여러 번 실행해도 안전합니다.\n\n-- 1) 관리자\ncreate table if not exists stay_admins (\n  user_id uuid primary key references auth.users on delete cascade,\n  created_at timestamptz default now()\n);\nalter table stay_admins enable row level security;\n\ncreate or replace function stay_is_admin() returns boolean\nlanguage sql stable security definer set search_path = public as $$\n  select exists (select 1 from stay_admins where user_id = auth.uid())\n$$;\n\n-- 처음 로그인한 한 사람만 관리자가 됩니다\ncreate or replace function stay_claim_admin() returns boolean\nlanguage plpgsql security definer set search_path = public as $$\nbegin\n  if auth.uid() is null then return false; end if;\n  if exists (select 1 from stay_admins) then\n    return exists (select 1 from stay_admins where user_id = auth.uid());\n  end if;\n  insert into stay_admins (user_id) values (auth.uid());\n  return true;\nend $$;\n\n-- 2) 공개 내용 (소개, 공지, 사진 등) — 누구나 읽기, 관리자만 수정\ncreate table if not exists stay_content (\n  id int primary key default 1 check (id = 1),\n  data jsonb not null default '{}'::jsonb,\n  updated_at timestamptz default now()\n);\ninsert into stay_content (id) values (1) on conflict do nothing;\nalter table stay_content enable row level security;\ndrop policy if exists \"stay content read\" on stay_content;\ncreate policy \"stay content read\" on stay_content for select using (true);\ndrop policy if exists \"stay content write\" on stay_content;\ncreate policy \"stay content write\" on stay_content for update using (stay_is_admin()) with check (stay_is_admin());\n\n-- 3) 예약 — 개인정보라서 관리자만 볼 수 있음. 날짜 겹침은 서버가 막음\ncreate table if not exists stay_bookings (\n  id uuid primary key default gen_random_uuid(),\n  code text unique not null,\n  name text not null,\n  phone text not null default '',\n  kakao text not null default '',\n  guests int not null default 1,\n  check_in date not null,\n  check_out date not null,\n  message text not null default '',\n  status text not null default 'pending'\n    check (status in ('pending','confirmed','declined','cancelled','blocked')),\n  admin_note text not null default '',\n  created_at timestamptz default now(),\n  updated_at timestamptz default now(),\n  check (check_out > check_in)\n);\n-- 확정·호스트 사용 날짜만 서로 겹칠 수 없음 (신청 중인 날짜는 대기 신청 가능)\nalter table stay_bookings drop constraint if exists stay_no_overlap;\nalter table stay_bookings add constraint stay_no_overlap exclude using gist (daterange(check_in, check_out) with &&)\n  where (status in ('confirmed','blocked'));\nalter table stay_bookings add column if not exists checks jsonb not null default '{}'::jsonb;\nalter table stay_bookings add column if not exists checks_at timestamptz;\n-- 앞 순위가 확정된 뒤 대기 손님의 선택 ('' = 아직, 'wait' = 계속 기다리기)\nalter table stay_bookings add column if not exists wait_choice text not null default '';\nalter table stay_bookings enable row level security;\ndrop policy if exists \"stay bookings admin\" on stay_bookings;\ncreate policy \"stay bookings admin\" on stay_bookings for all using (stay_is_admin()) with check (stay_is_admin());\n\n-- 4) 비밀 정보 (출입 비번, 와이파이, 호수) — 관리자만\ncreate table if not exists stay_secret (\n  id int primary key default 1 check (id = 1),\n  door_code text not null default '',\n  wifi_name text not null default '',\n  wifi_pw text not null default '',\n  private_guide text not null default '',\n  show_in_app boolean not null default false,\n  updated_at timestamptz default now()\n);\ninsert into stay_secret (id) values (1) on conflict do nothing;\nalter table stay_secret add column if not exists building_code text not null default '';\nalter table stay_secret add column if not exists pay jsonb not null default '{}'::jsonb;\nalter table stay_secret enable row level security;\ndrop policy if exists \"stay secret admin\" on stay_secret;\ncreate policy \"stay secret admin\" on stay_secret for all using (stay_is_admin()) with check (stay_is_admin());\n\n-- 5) 손님용 기능 (이름·연락처는 절대 내보내지 않음)\ncreate or replace function stay_busy_dates()\nreturns table (check_in date, check_out date, status text)\nlanguage sql stable security definer set search_path = public as $$\n  select b.check_in, b.check_out,\n         case when b.status = 'pending' then 'pending' else 'booked' end\n  from stay_bookings b\n  where b.status in ('pending','confirmed','blocked')\n    and b.check_out >= (now() at time zone 'Asia/Seoul')::date - 1\n$$;\n\ncreate or replace function stay_request(\n  p_name text, p_phone text, p_kakao text, p_guests int,\n  p_in date, p_out date, p_message text)\nreturns json language plpgsql security definer set search_path = public as $$\ndeclare\n  v_today date := (now() at time zone 'Asia/Seoul')::date;\n  v_max int; v_maxn int; v_minn int; v_digits text; v_code text := '';\n  v_abc text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; i int; v_q int;\nbegin\n  select coalesce((data->>'maxGuests')::int, 2), coalesce((data->>'maxNights')::int, 90),\n         coalesce((data->>'minNights')::int, 1)\n    into v_max, v_maxn, v_minn from stay_content where id = 1;\n  v_digits := regexp_replace(coalesce(p_phone, ''), '\\D', '', 'g');\n  if length(trim(coalesce(p_name, ''))) < 1 or length(p_name) > 40 then raise exception 'bad_name'; end if;\n  if length(v_digits) < 9 or length(v_digits) > 13 then raise exception 'bad_phone'; end if;\n  if p_in < v_today or p_out <= p_in or p_in > v_today + 400\n     or (p_out - p_in) > v_maxn or (p_out - p_in) < v_minn then raise exception 'bad_dates'; end if;\n  if p_guests < 1 or p_guests > v_max then raise exception 'bad_guests'; end if;\n  if (select count(*) from stay_bookings where phone = v_digits and status = 'pending') >= 3 then\n    raise exception 'too_many';\n  end if;\n  if exists (select 1 from stay_bookings where status in ('confirmed','blocked')\n             and daterange(check_in, check_out) && daterange(p_in, p_out)) then\n    raise exception 'overlap';\n  end if;\n  select 1 + count(*) into v_q from stay_bookings\n   where status = 'pending' and daterange(check_in, check_out) && daterange(p_in, p_out);\n  for i in 1..8 loop\n    v_code := v_code || substr(v_abc, 1 + floor(random() * length(v_abc))::int, 1);\n  end loop;\n  begin\n    insert into stay_bookings (code, name, phone, kakao, guests, check_in, check_out, message)\n    values (v_code, trim(p_name), v_digits, left(coalesce(p_kakao, ''), 40), p_guests,\n            p_in, p_out, left(coalesce(p_message, ''), 500));\n  exception when exclusion_violation then\n    raise exception 'overlap';\n  end;\n  return json_build_object('code', v_code, 'check_in', p_in, 'check_out', p_out, 'status', 'pending', 'queue', v_q);\nend $$;\n\n-- 예약코드 + 휴대폰 뒤 4자리로 조회. '앱에서 보여주기'가 켜져 있으면 확정 + 입실 전날~퇴실 날에만 비번 공개\ncreate or replace function stay_lookup(p_code text, p_last4 text)\nreturns json language plpgsql security definer set search_path = public as $$\ndeclare\n  v_today date := (now() at time zone 'Asia/Seoul')::date;\n  b stay_bookings%rowtype; s stay_secret%rowtype; r jsonb;\nbegin\n  select * into b from stay_bookings\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status <> 'blocked';\n  if not found then return null; end if;\n  r := jsonb_build_object('code', b.code, 'name', b.name, 'guests', b.guests,\n        'check_in', b.check_in, 'check_out', b.check_out, 'status', b.status, 'checks', b.checks);\n  if b.status = 'pending' then\n    r := r || jsonb_build_object('queue', 1 + (select count(*) from stay_bookings x\n      where x.status = 'pending' and x.id <> b.id and x.created_at < b.created_at\n        and daterange(x.check_in, x.check_out) && daterange(b.check_in, b.check_out)),\n      'ahead_confirmed', exists (select 1 from stay_bookings x\n        where x.status in ('confirmed','blocked') and daterange(x.check_in, x.check_out) && daterange(b.check_in, b.check_out)),\n      'wait_choice', b.wait_choice);\n  end if;\n  if b.status = 'confirmed' then\n    select * into s from stay_secret where id = 1;\n    if not coalesce(s.show_in_app, false) then\n      r := r || jsonb_build_object('reveal_by_host', true);\n    elsif v_today between b.check_in - 1 and b.check_out then\n      r := r || jsonb_build_object('door_code', s.door_code, 'building_code', s.building_code, 'wifi_name', s.wifi_name,\n             'wifi_pw', s.wifi_pw, 'private_guide', s.private_guide);\n    end if;\n  end if;\n  return r::json;\nend $$;\n\ncreate or replace function stay_cancel(p_code text, p_last4 text)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare v_today date := (now() at time zone 'Asia/Seoul')::date; n int;\nbegin\n  update stay_bookings set status = 'cancelled', updated_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4)\n     and status in ('pending','confirmed') and check_in > v_today;\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\n-- 앞 순위 확정 후 '계속 기다리기' 선택 (신청 중인 본인 예약만)\ncreate or replace function stay_choose_wait(p_code text, p_last4 text)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare n int;\nbegin\n  update stay_bookings set wait_choice = 'wait', updated_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status = 'pending';\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\n-- 퇴실 체크리스트 저장 (확정된 본인 예약만)\ncreate or replace function stay_save_checks(p_code text, p_last4 text, p_checks jsonb)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare n int;\nbegin\n  if pg_column_size(p_checks) > 2000 then return false; end if;\n  update stay_bookings set checks = coalesce(p_checks, '{}'::jsonb), checks_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status = 'confirmed';\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\ngrant execute on function stay_save_checks(text,text,jsonb) to anon, authenticated;\ngrant execute on function stay_choose_wait(text,text) to anon, authenticated;\ngrant execute on function stay_busy_dates() to anon, authenticated;\ngrant execute on function stay_request(text,text,text,int,date,date,text) to anon, authenticated;\ngrant execute on function stay_lookup(text,text) to anon, authenticated;\ngrant execute on function stay_cancel(text,text) to anon, authenticated;\ngrant execute on function stay_claim_admin() to authenticated;\ngrant execute on function stay_is_admin() to anon, authenticated;\n\n-- 6) 사진 저장소 (누구나 보기, 관리자만 올리기/지우기)\ninsert into storage.buckets (id, name, public) values ('stay-photos', 'stay-photos', true)\non conflict (id) do nothing;\ndrop policy if exists \"stay photos insert\" on storage.objects;\ncreate policy \"stay photos insert\" on storage.objects for insert to authenticated\n  with check (bucket_id = 'stay-photos' and public.stay_is_admin());\ndrop policy if exists \"stay photos update\" on storage.objects;\ncreate policy \"stay photos update\" on storage.objects for update to authenticated\n  using (bucket_id = 'stay-photos' and public.stay_is_admin());\ndrop policy if exists \"stay photos delete\" on storage.objects;\ncreate policy \"stay photos delete\" on storage.objects for delete to authenticated\n  using (bucket_id = 'stay-photos' and public.stay_is_admin());\n\n-- 7) 자동 백업 — 매일 새벽 3시(한국 시간)에 내용과 예약을 복사해 30일 보관 (비밀번호 정보는 제외)\ncreate table if not exists stay_backups (\n  id bigint generated always as identity primary key,\n  created_at timestamptz default now(),\n  data jsonb not null\n);\nalter table stay_backups enable row level security;\ndrop policy if exists \"stay backups admin\" on stay_backups;\ncreate policy \"stay backups admin\" on stay_backups for select using (stay_is_admin());\n\ncreate or replace function stay_backup_now() returns bigint\nlanguage plpgsql security definer set search_path = public as $$\ndeclare v_id bigint;\nbegin\n  if auth.uid() is not null and not stay_is_admin() then raise exception 'not_admin'; end if;\n  insert into stay_backups (data)\n  select jsonb_build_object(\n    'content', (select data from stay_content where id = 1),\n    'bookings', coalesce((select jsonb_agg(to_jsonb(b) order by b.check_in) from stay_bookings b), '[]'::jsonb))\n  returning id into v_id;\n  delete from stay_backups where created_at < now() - interval '30 days';\n  return v_id;\nend $$;\nrevoke execute on function stay_backup_now() from public, anon;\ngrant execute on function stay_backup_now() to authenticated;\n\ndo $$\nbegin\n  create extension if not exists pg_cron;\n  perform cron.unschedule('stay-daily-backup') where exists (select 1 from cron.job where jobname = 'stay-daily-backup');\n  perform cron.schedule('stay-daily-backup', '0 18 * * *', 'select public.stay_backup_now()');\nexception when others then\n  raise notice '자동 백업 예약을 건너뜀 (pg_cron 사용 불가). 앱의 \"지금 백업\" 버튼은 그대로 쓸 수 있어요.';\nend $$;\n\n-- 8) 호스트 여러 명 — 호스트가 다른 사람의 이메일을 호스트로 추가/삭제\ncreate or replace function stay_add_admin(p_email text) returns boolean\nlanguage plpgsql security definer set search_path = public, auth as $$\ndeclare v uuid;\nbegin\n  if not stay_is_admin() then raise exception 'not_admin'; end if;\n  select id into v from auth.users where lower(email) = lower(trim(p_email));\n  if v is null then raise exception 'no_user'; end if;\n  insert into stay_admins (user_id) values (v) on conflict do nothing;\n  return true;\nend $$;\n\ncreate or replace function stay_list_admins() returns table (email text, me boolean)\nlanguage sql stable security definer set search_path = public, auth as $$\n  select u.email::text, u.id = auth.uid()\n  from stay_admins a join auth.users u on u.id = a.user_id\n  where stay_is_admin()\n  order by a.created_at\n$$;\n\ncreate or replace function stay_remove_admin(p_email text) returns boolean\nlanguage plpgsql security definer set search_path = public, auth as $$\ndeclare v uuid;\nbegin\n  if not stay_is_admin() then raise exception 'not_admin'; end if;\n  select id into v from auth.users where lower(email) = lower(trim(p_email));\n  if v is null or v = auth.uid() then raise exception 'cannot_remove'; end if;\n  delete from stay_admins where user_id = v;\n  return true;\nend $$;\n\nrevoke execute on function stay_add_admin(text) from public, anon;\nrevoke execute on function stay_list_admins() from public, anon;\nrevoke execute on function stay_remove_admin(text) from public, anon;\ngrant execute on function stay_add_admin(text) to authenticated;\ngrant execute on function stay_list_admins() to authenticated;\ngrant execute on function stay_remove_admin(text) to authenticated;\n\n-- 9) 휴대폰 알림 — 새 신청이 들어오면 호스트 휴대폰으로 알림 (앱 아이콘 숫자)\nalter table stay_bookings add column if not exists push_sent boolean not null default false;\ncreate table if not exists stay_push_subs (\n  endpoint text primary key,\n  sub jsonb not null,\n  user_id uuid default auth.uid(),\n  created_at timestamptz default now()\n);\nalter table stay_push_subs enable row level security;\ndrop policy if exists \"stay push admin\" on stay_push_subs;\ncreate policy \"stay push admin\" on stay_push_subs for all using (stay_is_admin()) with check (stay_is_admin());\ngrant select, insert, update, delete on stay_push_subs to authenticated;\ngrant select, insert, update, delete on stay_push_subs to service_role;\n\ncreate extension if not exists pg_net;\ncreate or replace function stay_push_trigger() returns trigger\nlanguage plpgsql security definer set search_path = public, extensions as $$\nbegin\n  begin\n    perform net.http_post(\n      url := 'https://gdjxgdwhjynmszxvlbsr.supabase.co/functions/v1/stay-push',\n      body := jsonb_build_object('id', new.id),\n      headers := '{\"Content-Type\":\"application/json\"}'::jsonb);\n  exception when others then null;\n  end;\n  return new;\nend $$;\ndrop trigger if exists stay_push_on_insert on stay_bookings;\ncreate trigger stay_push_on_insert after insert on stay_bookings\n  for each row when (new.status = 'pending') execute function stay_push_trigger();\n\n-- 10) 예약별 실제 이용료 (할인 등, 만 원 단위 · 비어 있으면 가격표대로)\nalter table stay_bookings add column if not exists fee integer;\n";
@@ -2559,13 +2559,14 @@ function needsCheckAlert(b){
 }
 function remindMsg(b){
   const st = checkState(b);
+  if(isEnB(b)){ const ch = b.checks || {}; return remindMsgEn(b, S.content.checklist.map((_,i)=>i).filter(i => !ch[i])); }
   return `[${S.content.name}] 퇴실 체크 부탁드려요\n${b.name}님, 머물러 주셔서 고마워요!\n아래 항목이 아직 체크되지 않았어요. 확인 부탁드려요.\n\n${st.missing.map(x=>"· "+ckMain(x)).join("\n")}\n\n앱 '이용안내'에서 체크할 수 있어요.\n${appUrl()}`;
 }
 function overlap(a,b){ return a.check_in < b.check_out && b.check_in < a.check_out; }
 function adminQueue(b){ return 1 + S.admin.bookings.filter(x => x.id !== b.id && x.status === "pending" && (x.created_at||"") < (b.created_at||"~") && overlap(x,b)).length; }
 function heldBy(b){ return b.status === "pending" ? S.admin.bookings.find(x => x.id !== b.id && ["confirmed","blocked"].includes(x.status) && overlap(x,b)) : null; }
-function waitMsg(b){ return `[${S.content.name}] 예약 안내\n${b.name}님, 신청해 주신 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정과 겹치는 앞 순위 신청이 입금 확인되어 확정됐어요.\n앞 예약이 취소되면 ${b.name}님이 다음 순서로 이용하실 수 있어요.\n\n계속 기다리실지, 다른 날짜로 바꾸실지 앱 '내 예약'에서 골라 주세요.\n${appUrl()}`; }
-function upMsg(b){ return `[${S.content.name}] 예약 안내\n${b.name}님, 기다려 주셔서 고마워요!\n앞 순위 예약이 취소되어 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정을 ${b.name}님이 이용하실 수 있게 됐어요.\n입금 안내를 곧 보내드릴게요.\n${appUrl()}`; }
+function waitMsg(b){ if(isEnB(b)) return waitMsgEn(b); return `[${S.content.name}] 예약 안내\n${b.name}님, 신청해 주신 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정과 겹치는 앞 순위 신청이 입금 확인되어 확정됐어요.\n앞 예약이 취소되면 ${b.name}님이 다음 순서로 이용하실 수 있어요.\n\n계속 기다리실지, 다른 날짜로 바꾸실지 앱 '내 예약'에서 골라 주세요.\n${appUrl()}`; }
+function upMsg(b){ if(isEnB(b)) return upMsgEn(b); return `[${S.content.name}] 예약 안내\n${b.name}님, 기다려 주셔서 고마워요!\n앞 순위 예약이 취소되어 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정을 ${b.name}님이 이용하실 수 있게 됐어요.\n입금 안내를 곧 보내드릴게요.\n${appUrl()}`; }
 function isClosed(b){ return b.status === "declined" && /다른 예약 확정/.test(b.admin_note||""); }
 /* ---------- 휴대폰 알림 (앱을 닫아 둬도 새 신청 알림 + 아이콘 숫자) ---------- */
 const PUSH_OK = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -2600,7 +2601,7 @@ function payLines(){ const p = payInfo(), L = [];
   if(p.paypal) L.push(`· 달러 (PayPal): ${p.paypal}`);
   if(!p.zelle && !p.venmo && !p.paypal) L.push(`· 달러: (입금 정보에서 Zelle · Venmo · PayPal 중 하나를 넣어 주세요)`);
   return L.join("\n"); }
-function payMsg(b){ const c = S.content, n = diffDays(b.check_in,b.check_out), f = bookingFee(b);
+function payMsg(b){ if(isEnB(b)) return payMsgEn(b); const c = S.content, n = diffDays(b.check_in,b.check_out), f = bookingFee(b);
   const d = (b.created_at ? new Date(b.created_at).toLocaleDateString("sv-SE",{timeZone:TZ}) : todayStr());
   const fx = S.fxBy[d] || S.fx, u = f!==null ? usdOf(f, fx) : null;
   return `[${c.name}] 예약 신청 확인 안내
@@ -2644,7 +2645,7 @@ ${appUrl()}`; }
 function showPayPreview(b){
   const pi = payInfo(), noBank = !pi.kr || !(pi.zelle || pi.venmo || pi.paypal);
   S.dialog = {title:"1. 첫 인사 · 입금 안내", tall:true,
-    body: noBank ? "⚠️ 아직 비어 있는 입금 정보가 있어요. [입금 정보]를 눌러 넣어 주세요." : "내용을 확인하고 [복사하기]를 누른 뒤, 손님 카톡방에 붙여넣어 보내세요.",
+    body: (isEnB(b) ? "🌐 영어로 신청한 손님이라 영어 문구예요. 카톡이 없으면 이메일로 보내 주세요.\n" : "") + (noBank ? "⚠️ 아직 비어 있는 입금 정보가 있어요. [입금 정보]를 눌러 넣어 주세요." : "내용을 확인하고 [복사하기]를 누른 뒤, 손님 카톡방에 붙여넣어 보내세요."),
     copyText: payMsg(b), okLabel:"복사하기", cancelLabel:"닫기",
     alt:{label: "입금 정보", onClick: () => { S.dialog = null; S.admin.tab = "secret"; render(); setTimeout(() => { const el = document.getElementById("payForm"); if(el) el.scrollIntoView({behavior:"smooth", block:"start"}); }, 50); }},
     onOk: () => { markMsg(b.id, 1, true); copy(payMsg(b), "입금 안내를 복사했어요. 손님 카톡에 붙여넣어 주세요"); render(); }};
@@ -2658,7 +2659,7 @@ function askBank(after, which){
     onOk: v => { v = (v||"").trim(); if(!v && !us){ toast("계좌를 입력해 주세요"); return; } LS.set(key, v); if(after) after(); }};
   render();
 }
-function closedMsg(b){ return `[${S.content.name}] 예약 안내\n${b.name}님, 신청해 주신 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정은 먼저 신청하신 분으로 예약이 확정되어 마감됐어요.\n아쉽지만 다른 날짜로 다시 신청해 주시면 반갑게 안내드릴게요.\n${appUrl()}`; }
+function closedMsg(b){ if(isEnB(b)) return closedMsgEn(b); return `[${S.content.name}] 예약 안내\n${b.name}님, 신청해 주신 ${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} 일정은 먼저 신청하신 분으로 예약이 확정되어 마감됐어요.\n아쉽지만 다른 날짜로 다시 신청해 주시면 반갑게 안내드릴게요.\n${appUrl()}`; }
 function bookingCard(b){
   const n = diffDays(b.check_in,b.check_out), t = todayStr();
   const past = b.check_out < t;
@@ -2679,6 +2680,7 @@ function bookingCard(b){
     ${b.status !== "blocked" ? `<div class="meta">
       <span>${b.phone ? `<a href="tel:${esc(b.phone)}">${esc(fmtPhone(b.phone))}</a>` : ""}</span>
       ${b.kakao ? `<span>카톡 ${esc(b.kakao)}</span>` : ""}
+      ${(() => { const m = (b.message||"").match(/✉️ (\S+@\S+)/); return m ? `<span><a href="mailto:${esc(m[1])}">✉️ ${esc(m[1])}</a></span>` : ""; })()}
       <span class="mono">${esc(b.code)}</span>
       ${b.created_at ? `<span>신청 ${esc(new Date(b.created_at).toLocaleString("ko-KR",{timeZone:TZ,month:"numeric",day:"numeric",hour:"numeric",minute:"2-digit"}))} (${ago(b.created_at)})</span>` : ""}
     </div>` : ""}
@@ -3101,6 +3103,7 @@ function msgBox(b){
 }
 function greetLine(b){ return `반가워요, 호스트 Jenny예요.\n이 대화방은 오픈채팅이지만 저와 ${b.name}님 두 사람만 보는 1:1 대화예요. 다른 분들은 볼 수 없으니 안심하시고, 입금·입실 안내를 위해 나가지 말고 그대로 두세요!`; }
 function checkoutMsg(b){
+  if(isEnB(b)) return checkoutMsgEn(b);
   const c = S.content;
   return `[${c.name}] 체크아웃 안내 🧳
 
@@ -3152,7 +3155,8 @@ function showMsg(b, k){
   if(k === 1) return showPayPreview(b);
   if(k === 5) return showCancelMsg(b);
   const text = k === 2 ? confirmMsg(b) : k === 3 ? entryMsg(b) : checkoutMsg(b);
-  const warn = k === 2 && b.status !== "confirmed" ? "⚠️ 아직 '입금 확인 · 확정'을 누르지 않았어요. 입금 확인 후 확정을 먼저 눌러 주세요." : k === 3 && !(S.admin.secret && S.admin.secret.door_code) ? "⚠️ 집 현관 비밀번호가 비어 있어요. 호스트 → 비번·입금에서 먼저 넣어 주세요." : "내용을 확인하고 [복사하기]를 누른 뒤, 손님 카톡방에 붙여넣어 보내세요.";
+  const enNote = isEnB(b) ? "🌐 영어로 신청한 손님이라 영어 문구예요.\n" : "";
+  const warn = enNote + (k === 2 && b.status !== "confirmed" ? "⚠️ 아직 '입금 확인 · 확정'을 누르지 않았어요. 입금 확인 후 확정을 먼저 눌러 주세요." : k === 3 && !(S.admin.secret && S.admin.secret.door_code) ? "⚠️ 집 현관 비밀번호가 비어 있어요. 호스트 → 비번·입금에서 먼저 넣어 주세요." : "내용을 확인하고 [복사하기]를 누른 뒤, 손님 카톡방에 붙여넣어 보내세요.");
   S.dialog = {title:titles[k], tall:true, body:warn, copyText:text, okLabel:"복사하기", cancelLabel:"닫기", onOk: () => { markMsg(b.id, k, true); copy(text, "복사했어요. 손님 카톡방에 붙여넣어 주세요"); render(); }};
   render();
 }
@@ -3161,6 +3165,7 @@ function cancelKind(b){ if(b.status === "pending") return "wait"; if(b.status ==
 function setCancelKind(id, kind){ const all = LS.get("stay_msg_log", {}) || {}, e = all[id] || {last:0, sent:{}}; e.cancelKind = kind; all[id] = e; LS.set("stay_msg_log", all); }
 function cancelMsg(b, kind){
   kind = kind || cancelKind(b);
+  if(isEnB(b)) return cancelMsgEn(b, kind);
   const when = `· 일정: ${fmtD(b.check_in)} 체크인 → ${fmtD(lastDay(b.check_out))} 체크아웃
 · 예약코드: ${b.code}`;
   if(kind === "paid") return `[${S.content.name}] 예약 취소 안내
@@ -3202,7 +3207,7 @@ function showCancelMsg(b, kind, after){
   kind = kind || cancelKind(b);
   const other = kind === "paid" ? "wait" : "paid";
   S.dialog = {title: kind === "paid" ? "5. 예약 취소 안내 (확정 · 입금)" : "5. 대기 신청 취소 안내", tall:true,
-    body: "손님에게는 자동으로 가지 않아요. 복사해서 손님 카톡방에 보내 주세요." + (after && after.note ? "\n\n" + after.note : ""),
+    body: (isEnB(b) ? "🌐 영어 문구예요. " : "") + "손님에게는 자동으로 가지 않아요. 복사해서 손님 카톡방에 보내 주세요." + (after && after.note ? "\n\n" + after.note : ""),
     copyText: cancelMsg(b, kind), okLabel:"복사하기", cancelLabel:"닫기",
     alt:{label: other === "paid" ? "확정 취소 문구로" : "대기 취소 문구로", onClick: () => { setCancelKind(b.id, other); showCancelMsg(b, other, after); }},
     onOk: () => { setCancelKind(b.id, kind); markMsg(b.id, 5, true); copy(cancelMsg(b, kind), "취소 안내를 복사했어요. 손님 카톡방에 붙여넣어 주세요"); if(after && after.fn) after.fn(); else render(); },
@@ -3210,6 +3215,7 @@ function showCancelMsg(b, kind, after){
   render();
 }
 function confirmMsg(b){
+  if(isEnB(b)) return confirmMsgEn(b);
   const c = S.content, n = diffDays(b.check_in,b.check_out);
   return `[${c.name}] 예약 확정 안내 🎉
 
@@ -3235,6 +3241,7 @@ ${b.name}님, 입금이 확인되어 예약이 확정됐어요.
 ${appUrl()}`;
 }
 function entryMsg(b){
+  if(isEnB(b)) return entryMsgEn(b);
   const c = S.content, s = S.admin.secret || {};
   return `[${c.name}] 체크인 안내 🔑
 
@@ -3272,6 +3279,215 @@ ${s.private_guide}` : ""}
 
 ${appUrl()}`;
 }
+/* ---------- 영어 손님용 안내 문구 (신청 메모에 🌐 EN 이 있으면 자동으로 영어) ---------- */
+function isEnB(b){ return /🌐 EN/.test((b && b.message) || ""); }
+function fmtDEn(s){ if(!s) return ""; const d = new Date(s+"T00:00:00Z"); return `${MON3[d.getUTCMonth()]} ${d.getUTCDate()} (${WD_EN[d.getUTCDay()]})`; }
+function appUrlEn(){ return appUrl() + "?lang=en"; }
+function wonEn(m){ return "₩" + Math.round((Number(m)||0)*10000).toLocaleString("en-US"); }
+function enName(){ return (S.content.en && S.content.en.name) || "Sunlight House"; }
+function greetLineEn(b){ return `Hi, I'm Jenny, your host.\nThis is a private conversation between just the two of us, ${b.name} — no one else can see it. I'll send payment and check-in details here, so please keep this chat open!`; }
+function payLinesEn(){ const p = payInfo(), L = [];
+  L.push(`· KRW (Korean bank account): ${p.kr || "(add it in payment info)"}`);
+  if(p.zelle) L.push(`· USD (Zelle): ${p.zelle}`);
+  if(p.venmo) L.push(`· USD (Venmo): ${p.venmo}`);
+  if(p.paypal) L.push(`· USD (PayPal): ${p.paypal}`);
+  if(!p.zelle && !p.venmo && !p.paypal) L.push(`· USD: (add Zelle, Venmo or PayPal in payment info)`);
+  return L.join("\n"); }
+function payMsgEn(b){ const n = diffDays(b.check_in,b.check_out), f = bookingFee(b);
+  const d = (b.created_at ? new Date(b.created_at).toLocaleDateString("sv-SE",{timeZone:TZ}) : todayStr());
+  const fx = S.fxBy[d] || S.fx, u = f!==null ? usdOf(f, fx) : null;
+  const rate = fx ? `1 USD = ₩${Math.round(fx.rate).toLocaleString("en-US")} on ${fmtDEn(fx.date).replace(/ \(.*\)/,"")}, ${fx.date.slice(0,4)}` : "";
+  return `[${enName()}] Booking request received
+Hi ${b.name}, thank you for your request 😊
+
+${greetLineEn(b)}
+
+
+📋 Your request
+
+· Dates: check-in ${fmtDEn(b.check_in)} → check-out ${fmtDEn(lastDay(b.check_out))} (${n} days${n%7===0?` · ${n/7} weeks`:""})
+· Guests: ${b.guests}
+· Total: ${f!==null?wonEn(f):"(amount)"}${u ? `
+
+💵 If paying in USD: ${fmtUsd(u)}
+(${rate} · European Central Bank reference rate)
+※ It may differ by a few dollars from other sites. Please send exactly this amount.` : ""}
+
+
+💳 How to pay (please use just one)
+
+${payLinesEn()}
+
+If payment isn't received within 48 hours of this message, the request will be cancelled.
+Once payment is received, your booking is confirmed and shows as 'Confirmed' under 'My booking' in the app.
+
+
+📖 House rules
+
+I'll take it that you've read the house guide and check-out instructions in the app before requesting. If you have any questions, just ask anytime.
+
+
+📌 Cancellations
+
+Please let me know about any cancellation at least one month before check-in.
+Since I share this home with people I know, there's no penalty or fee. But a sudden cancellation means someone else who was waiting can't stay, which would make me quite sad 🥲 Please double-check your plans before going ahead — thank you so much.
+
+
+Booking code: ${b.code}
+${appUrlEn()}`; }
+function confirmMsgEn(b){
+  const n = diffDays(b.check_in,b.check_out);
+  return `[${enName()}] Your booking is confirmed 🎉
+
+Hi ${b.name}, your payment has been received and your booking is confirmed.
+You can see it under 'My booking' in the app.
+
+
+📌 Booking details
+
+· Check-in: ${fmtDEn(b.check_in)}
+· Check-out: ${fmtDEn(lastDay(b.check_out))}
+· Length: ${n} days
+· Guests: ${b.guests}
+· Booking code: ${b.code}
+
+
+🔑 Check-in
+
+· Door code: I'll send it to you the day before check-in.
+· You can follow your booking in the app
+  ('My booking' → booking code + last 4 digits of your phone)
+
+${appUrlEn()}`;
+}
+function entryMsgEn(b){
+  const s = S.admin.secret || {};
+  return `[${enName()}] Check-in information 🔑
+
+Hi ${b.name}, here's your check-in information for ${fmtDEn(b.check_in)}.
+Arrive anytime that suits you.
+
+
+📌 Dates
+
+· Check-in: ${fmtDEn(b.check_in)}
+· Check-out: ${fmtDEn(lastDay(b.check_out))}
+· Booking code: ${b.code}
+
+
+🔑 Codes · Wi-Fi
+
+· Building entrance code: ${s.building_code||"-"}
+· Front door code: ${s.door_code||"-"}
+· Wi-Fi: ${s.wifi_name||"-"}
+· Wi-Fi password: ${s.wifi_pw||"-"}${s.private_guide ? `
+
+${s.private_guide}` : ""}
+
+
+🔒 Changing the door code
+
+· After you arrive, please change the front door code by following the house guide inside.
+· The house guide explains how to reset it.
+· When you check out, please tell me the code you used, or reset it to the original code before you leave.
+
+
+🧳 Check-out
+
+· The check-out checklist is in the 'Guide' tab of the app.
+
+${appUrlEn()}`;
+}
+function checkoutMsgEn(b){
+  return `[${enName()}] Check-out information 🧳
+
+Hi ${b.name}, thank you so much for staying 😊
+Before you check out, please take care of the following.
+
+
+📌 Date
+
+· Check-out: ${fmtDEn(lastDay(b.check_out))}
+· Booking code: ${b.code}
+
+
+🧺 Bedding · towels
+
+· Please wash and dry the bed sheets, pillowcases and towels at a nearby coin laundromat, fold them neatly and leave them on the bed.
+
+
+🧹 Cleaning · tidying
+
+· Please give the place a basic clean, including the bathroom and kitchen.
+· Put everything back where it was.
+· Feel free to use the vacuum and the robot vacuum.
+
+
+💡 Power · heating & cooling
+
+· Close the windows and turn off the lights and appliances.
+· If you used the heating, set it to 21°C.
+· If you used the air conditioning, please turn it off.
+
+
+🔒 Door code
+
+· Please tell me the code you used.
+· If you'd rather not, reset it to the original code before you leave.
+
+
+✅ Checklist
+
+· Tick off each item in the check-out checklist under 'Guide' in the app, and I'll see it right away.
+
+Safe travels — I hope to see you again!
+
+${appUrlEn()}`;
+}
+function cancelMsgEn(b, kind){
+  const when = `· Dates: check-in ${fmtDEn(b.check_in)} → check-out ${fmtDEn(lastDay(b.check_out))}
+· Booking code: ${b.code}`;
+  if(kind === "paid") return `[${enName()}] Booking cancellation
+
+Hi ${b.name},
+Your confirmed booking has been cancelled.
+
+
+📌 Cancelled booking
+
+${when}
+
+
+💳 Refund
+
+I'll refund your payment as soon as I've checked it.
+Please reply with the account (or Zelle, Venmo, etc.) where you'd like the refund.
+
+
+I'm sorry we won't get to host you this time.
+I hope you'll stay with us when the timing works 😊
+${appUrlEn()}`;
+  return `[${enName()}] Waitlist request cancelled
+
+Hi ${b.name},
+Your waitlist request has been cancelled.
+
+
+📌 Cancelled request
+
+${when}
+
+
+Thank you so much for your interest 😊
+If other dates work for you, feel free to request again in the app anytime.
+${appUrlEn()}`;
+}
+function waitMsgEn(b){ return `[${enName()}] Booking update\nHi ${b.name}, an earlier request overlapping your dates (${fmtDEn(b.check_in)} → ${fmtDEn(lastDay(b.check_out))}) has been paid and confirmed.\nIf that booking is cancelled, you're next in line.\n\nPlease choose in 'My booking' whether to keep waiting or switch to other dates.\n${appUrlEn()}`; }
+function upMsgEn(b){ return `[${enName()}] Booking update\nHi ${b.name}, thank you for waiting!\nThe booking ahead of you was cancelled, so ${fmtDEn(b.check_in)} → ${fmtDEn(lastDay(b.check_out))} is now yours.\nI'll send payment details shortly.\n${appUrlEn()}`; }
+function closedMsgEn(b){ return `[${enName()}] Booking update\nHi ${b.name}, the dates you requested (${fmtDEn(b.check_in)} → ${fmtDEn(lastDay(b.check_out))}) have been confirmed for someone who requested earlier, so they're now closed.\nI'm sorry — if you request other dates, I'd be happy to help.\n${appUrlEn()}`; }
+function remindMsgEn(b, missing){ const en = enContent0(); return `[${enName()}] Check-out checklist reminder\nHi ${b.name}, thank you for staying!\nThe items below haven't been ticked yet — could you please check them?\n\n${missing.map(i=>"· "+ckMain(en.checklist[i] || S.content.checklist[i] || "")).join("\n")}\n\nYou can tick them in the 'Guide' tab of the app.\n${appUrlEn()}`; }
+function enContent0(){ const ov = S.content.en || {}, base = defaultContentEn(); return {checklist: (ov.checklist && ov.checklist.length) ? ov.checklist : base.checklist}; }
+
 function makeIcs(code,ci,co){
   const c = S.content, f = s => s.replace(/-/g,"");
   const stamp = new Date().toISOString().replace(/[-:]/g,"").slice(0,15)+"Z";
