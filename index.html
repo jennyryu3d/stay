@@ -369,6 +369,15 @@ body::before{background:var(--hdr)}
 .brand .host-chip{color:var(--hdr-muted)}
 .me-btn{width:36px;height:36px;border-radius:50%;border:1.5px solid var(--hdr-muted);background:transparent;color:var(--hdr-ink);display:grid;place-items:center;cursor:pointer;position:relative;padding:0}
 .me-btn .ic{width:19px;height:19px}
+.lang-sw{display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,.28);border-radius:999px;overflow:hidden;height:28px;margin-right:2px}
+.lang-sw button{border:0;background:transparent;color:var(--hdr-muted);font:700 .72rem/1 var(--body,system-ui);padding:0 9px;height:100%;cursor:pointer}
+.lang-sw button[aria-pressed="true"]{background:var(--brand-cream,#EEE8B2);color:var(--brand-ink,#081B1B)}
+@media (max-width:430px){.brand b{font-size:1rem}.brand,.brand-home{gap:7px}.lang-sw button{padding:0 7px}.brand .top-actions{gap:2px}.ver-btn span{display:none}}
+.pt-won{display:block;font-style:normal;font-size:.7rem;color:var(--muted);margin-top:2px}
+.ed-lang{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.ed-lang button{flex:1;border:0;background:var(--surface);padding:10px;font:600 .9rem var(--body,system-ui);color:var(--muted);cursor:pointer}
+.ed-lang button[aria-pressed="true"]{background:var(--brand-forest,#203B37);color:#fff}
+.en-tag{display:inline-block;font-size:.7rem;font-weight:700;padding:1px 7px;border-radius:999px;background:#E3EEF9;color:#1D4E89;vertical-align:middle}
 .ver-btn{display:flex;align-items:center;gap:4px;height:36px;padding:0 6px;border:0;background:transparent;color:var(--hdr-muted);cursor:pointer;font:600 .72rem/1 var(--mono,monospace)}
 .ver-btn .ic{width:19px;height:19px}
 .ver-btn:active .ic{transform:rotate(180deg);transition:transform .3s}
@@ -617,7 +626,7 @@ const CONFIG = {
 <script>
 (function(){
 "use strict";
-const VERSION = "2.34.51";
+const VERSION = "2.35.0";
 const BUILD_DATE = "2026-10-31";
 const TZ = "Asia/Seoul";
 const SETUP_SQL = "-- 남위례 햇살집 · 서버 설정 SQL (Supabase → SQL Editor에 통째로 붙여넣고 Run)\n-- 여러 번 실행해도 안전합니다.\n\n-- 1) 관리자\ncreate table if not exists stay_admins (\n  user_id uuid primary key references auth.users on delete cascade,\n  created_at timestamptz default now()\n);\nalter table stay_admins enable row level security;\n\ncreate or replace function stay_is_admin() returns boolean\nlanguage sql stable security definer set search_path = public as $$\n  select exists (select 1 from stay_admins where user_id = auth.uid())\n$$;\n\n-- 처음 로그인한 한 사람만 관리자가 됩니다\ncreate or replace function stay_claim_admin() returns boolean\nlanguage plpgsql security definer set search_path = public as $$\nbegin\n  if auth.uid() is null then return false; end if;\n  if exists (select 1 from stay_admins) then\n    return exists (select 1 from stay_admins where user_id = auth.uid());\n  end if;\n  insert into stay_admins (user_id) values (auth.uid());\n  return true;\nend $$;\n\n-- 2) 공개 내용 (소개, 공지, 사진 등) — 누구나 읽기, 관리자만 수정\ncreate table if not exists stay_content (\n  id int primary key default 1 check (id = 1),\n  data jsonb not null default '{}'::jsonb,\n  updated_at timestamptz default now()\n);\ninsert into stay_content (id) values (1) on conflict do nothing;\nalter table stay_content enable row level security;\ndrop policy if exists \"stay content read\" on stay_content;\ncreate policy \"stay content read\" on stay_content for select using (true);\ndrop policy if exists \"stay content write\" on stay_content;\ncreate policy \"stay content write\" on stay_content for update using (stay_is_admin()) with check (stay_is_admin());\n\n-- 3) 예약 — 개인정보라서 관리자만 볼 수 있음. 날짜 겹침은 서버가 막음\ncreate table if not exists stay_bookings (\n  id uuid primary key default gen_random_uuid(),\n  code text unique not null,\n  name text not null,\n  phone text not null default '',\n  kakao text not null default '',\n  guests int not null default 1,\n  check_in date not null,\n  check_out date not null,\n  message text not null default '',\n  status text not null default 'pending'\n    check (status in ('pending','confirmed','declined','cancelled','blocked')),\n  admin_note text not null default '',\n  created_at timestamptz default now(),\n  updated_at timestamptz default now(),\n  check (check_out > check_in)\n);\n-- 확정·호스트 사용 날짜만 서로 겹칠 수 없음 (신청 중인 날짜는 대기 신청 가능)\nalter table stay_bookings drop constraint if exists stay_no_overlap;\nalter table stay_bookings add constraint stay_no_overlap exclude using gist (daterange(check_in, check_out) with &&)\n  where (status in ('confirmed','blocked'));\nalter table stay_bookings add column if not exists checks jsonb not null default '{}'::jsonb;\nalter table stay_bookings add column if not exists checks_at timestamptz;\n-- 앞 순위가 확정된 뒤 대기 손님의 선택 ('' = 아직, 'wait' = 계속 기다리기)\nalter table stay_bookings add column if not exists wait_choice text not null default '';\nalter table stay_bookings enable row level security;\ndrop policy if exists \"stay bookings admin\" on stay_bookings;\ncreate policy \"stay bookings admin\" on stay_bookings for all using (stay_is_admin()) with check (stay_is_admin());\n\n-- 4) 비밀 정보 (출입 비번, 와이파이, 호수) — 관리자만\ncreate table if not exists stay_secret (\n  id int primary key default 1 check (id = 1),\n  door_code text not null default '',\n  wifi_name text not null default '',\n  wifi_pw text not null default '',\n  private_guide text not null default '',\n  show_in_app boolean not null default false,\n  updated_at timestamptz default now()\n);\ninsert into stay_secret (id) values (1) on conflict do nothing;\nalter table stay_secret add column if not exists building_code text not null default '';\nalter table stay_secret add column if not exists pay jsonb not null default '{}'::jsonb;\nalter table stay_secret enable row level security;\ndrop policy if exists \"stay secret admin\" on stay_secret;\ncreate policy \"stay secret admin\" on stay_secret for all using (stay_is_admin()) with check (stay_is_admin());\n\n-- 5) 손님용 기능 (이름·연락처는 절대 내보내지 않음)\ncreate or replace function stay_busy_dates()\nreturns table (check_in date, check_out date, status text)\nlanguage sql stable security definer set search_path = public as $$\n  select b.check_in, b.check_out,\n         case when b.status = 'pending' then 'pending' else 'booked' end\n  from stay_bookings b\n  where b.status in ('pending','confirmed','blocked')\n    and b.check_out >= (now() at time zone 'Asia/Seoul')::date - 1\n$$;\n\ncreate or replace function stay_request(\n  p_name text, p_phone text, p_kakao text, p_guests int,\n  p_in date, p_out date, p_message text)\nreturns json language plpgsql security definer set search_path = public as $$\ndeclare\n  v_today date := (now() at time zone 'Asia/Seoul')::date;\n  v_max int; v_maxn int; v_minn int; v_digits text; v_code text := '';\n  v_abc text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; i int; v_q int;\nbegin\n  select coalesce((data->>'maxGuests')::int, 2), coalesce((data->>'maxNights')::int, 90),\n         coalesce((data->>'minNights')::int, 1)\n    into v_max, v_maxn, v_minn from stay_content where id = 1;\n  v_digits := regexp_replace(coalesce(p_phone, ''), '\\D', '', 'g');\n  if length(trim(coalesce(p_name, ''))) < 1 or length(p_name) > 40 then raise exception 'bad_name'; end if;\n  if length(v_digits) < 9 or length(v_digits) > 13 then raise exception 'bad_phone'; end if;\n  if p_in < v_today or p_out <= p_in or p_in > v_today + 400\n     or (p_out - p_in) > v_maxn or (p_out - p_in) < v_minn then raise exception 'bad_dates'; end if;\n  if p_guests < 1 or p_guests > v_max then raise exception 'bad_guests'; end if;\n  if (select count(*) from stay_bookings where phone = v_digits and status = 'pending') >= 3 then\n    raise exception 'too_many';\n  end if;\n  if exists (select 1 from stay_bookings where status in ('confirmed','blocked')\n             and daterange(check_in, check_out) && daterange(p_in, p_out)) then\n    raise exception 'overlap';\n  end if;\n  select 1 + count(*) into v_q from stay_bookings\n   where status = 'pending' and daterange(check_in, check_out) && daterange(p_in, p_out);\n  for i in 1..8 loop\n    v_code := v_code || substr(v_abc, 1 + floor(random() * length(v_abc))::int, 1);\n  end loop;\n  begin\n    insert into stay_bookings (code, name, phone, kakao, guests, check_in, check_out, message)\n    values (v_code, trim(p_name), v_digits, left(coalesce(p_kakao, ''), 40), p_guests,\n            p_in, p_out, left(coalesce(p_message, ''), 500));\n  exception when exclusion_violation then\n    raise exception 'overlap';\n  end;\n  return json_build_object('code', v_code, 'check_in', p_in, 'check_out', p_out, 'status', 'pending', 'queue', v_q);\nend $$;\n\n-- 예약코드 + 휴대폰 뒤 4자리로 조회. '앱에서 보여주기'가 켜져 있으면 확정 + 입실 전날~퇴실 날에만 비번 공개\ncreate or replace function stay_lookup(p_code text, p_last4 text)\nreturns json language plpgsql security definer set search_path = public as $$\ndeclare\n  v_today date := (now() at time zone 'Asia/Seoul')::date;\n  b stay_bookings%rowtype; s stay_secret%rowtype; r jsonb;\nbegin\n  select * into b from stay_bookings\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status <> 'blocked';\n  if not found then return null; end if;\n  r := jsonb_build_object('code', b.code, 'name', b.name, 'guests', b.guests,\n        'check_in', b.check_in, 'check_out', b.check_out, 'status', b.status, 'checks', b.checks);\n  if b.status = 'pending' then\n    r := r || jsonb_build_object('queue', 1 + (select count(*) from stay_bookings x\n      where x.status = 'pending' and x.id <> b.id and x.created_at < b.created_at\n        and daterange(x.check_in, x.check_out) && daterange(b.check_in, b.check_out)),\n      'ahead_confirmed', exists (select 1 from stay_bookings x\n        where x.status in ('confirmed','blocked') and daterange(x.check_in, x.check_out) && daterange(b.check_in, b.check_out)),\n      'wait_choice', b.wait_choice);\n  end if;\n  if b.status = 'confirmed' then\n    select * into s from stay_secret where id = 1;\n    if not coalesce(s.show_in_app, false) then\n      r := r || jsonb_build_object('reveal_by_host', true);\n    elsif v_today between b.check_in - 1 and b.check_out then\n      r := r || jsonb_build_object('door_code', s.door_code, 'building_code', s.building_code, 'wifi_name', s.wifi_name,\n             'wifi_pw', s.wifi_pw, 'private_guide', s.private_guide);\n    end if;\n  end if;\n  return r::json;\nend $$;\n\ncreate or replace function stay_cancel(p_code text, p_last4 text)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare v_today date := (now() at time zone 'Asia/Seoul')::date; n int;\nbegin\n  update stay_bookings set status = 'cancelled', updated_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4)\n     and status in ('pending','confirmed') and check_in > v_today;\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\n-- 앞 순위 확정 후 '계속 기다리기' 선택 (신청 중인 본인 예약만)\ncreate or replace function stay_choose_wait(p_code text, p_last4 text)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare n int;\nbegin\n  update stay_bookings set wait_choice = 'wait', updated_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status = 'pending';\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\n-- 퇴실 체크리스트 저장 (확정된 본인 예약만)\ncreate or replace function stay_save_checks(p_code text, p_last4 text, p_checks jsonb)\nreturns boolean language plpgsql security definer set search_path = public as $$\ndeclare n int;\nbegin\n  if pg_column_size(p_checks) > 2000 then return false; end if;\n  update stay_bookings set checks = coalesce(p_checks, '{}'::jsonb), checks_at = now()\n   where code = upper(trim(p_code)) and right(phone, 4) = trim(p_last4) and status = 'confirmed';\n  get diagnostics n = row_count;\n  return n > 0;\nend $$;\n\ngrant execute on function stay_save_checks(text,text,jsonb) to anon, authenticated;\ngrant execute on function stay_choose_wait(text,text) to anon, authenticated;\ngrant execute on function stay_busy_dates() to anon, authenticated;\ngrant execute on function stay_request(text,text,text,int,date,date,text) to anon, authenticated;\ngrant execute on function stay_lookup(text,text) to anon, authenticated;\ngrant execute on function stay_cancel(text,text) to anon, authenticated;\ngrant execute on function stay_claim_admin() to authenticated;\ngrant execute on function stay_is_admin() to anon, authenticated;\n\n-- 6) 사진 저장소 (누구나 보기, 관리자만 올리기/지우기)\ninsert into storage.buckets (id, name, public) values ('stay-photos', 'stay-photos', true)\non conflict (id) do nothing;\ndrop policy if exists \"stay photos insert\" on storage.objects;\ncreate policy \"stay photos insert\" on storage.objects for insert to authenticated\n  with check (bucket_id = 'stay-photos' and public.stay_is_admin());\ndrop policy if exists \"stay photos update\" on storage.objects;\ncreate policy \"stay photos update\" on storage.objects for update to authenticated\n  using (bucket_id = 'stay-photos' and public.stay_is_admin());\ndrop policy if exists \"stay photos delete\" on storage.objects;\ncreate policy \"stay photos delete\" on storage.objects for delete to authenticated\n  using (bucket_id = 'stay-photos' and public.stay_is_admin());\n\n-- 7) 자동 백업 — 매일 새벽 3시(한국 시간)에 내용과 예약을 복사해 30일 보관 (비밀번호 정보는 제외)\ncreate table if not exists stay_backups (\n  id bigint generated always as identity primary key,\n  created_at timestamptz default now(),\n  data jsonb not null\n);\nalter table stay_backups enable row level security;\ndrop policy if exists \"stay backups admin\" on stay_backups;\ncreate policy \"stay backups admin\" on stay_backups for select using (stay_is_admin());\n\ncreate or replace function stay_backup_now() returns bigint\nlanguage plpgsql security definer set search_path = public as $$\ndeclare v_id bigint;\nbegin\n  if auth.uid() is not null and not stay_is_admin() then raise exception 'not_admin'; end if;\n  insert into stay_backups (data)\n  select jsonb_build_object(\n    'content', (select data from stay_content where id = 1),\n    'bookings', coalesce((select jsonb_agg(to_jsonb(b) order by b.check_in) from stay_bookings b), '[]'::jsonb))\n  returning id into v_id;\n  delete from stay_backups where created_at < now() - interval '30 days';\n  return v_id;\nend $$;\nrevoke execute on function stay_backup_now() from public, anon;\ngrant execute on function stay_backup_now() to authenticated;\n\ndo $$\nbegin\n  create extension if not exists pg_cron;\n  perform cron.unschedule('stay-daily-backup') where exists (select 1 from cron.job where jobname = 'stay-daily-backup');\n  perform cron.schedule('stay-daily-backup', '0 18 * * *', 'select public.stay_backup_now()');\nexception when others then\n  raise notice '자동 백업 예약을 건너뜀 (pg_cron 사용 불가). 앱의 \"지금 백업\" 버튼은 그대로 쓸 수 있어요.';\nend $$;\n\n-- 8) 호스트 여러 명 — 호스트가 다른 사람의 이메일을 호스트로 추가/삭제\ncreate or replace function stay_add_admin(p_email text) returns boolean\nlanguage plpgsql security definer set search_path = public, auth as $$\ndeclare v uuid;\nbegin\n  if not stay_is_admin() then raise exception 'not_admin'; end if;\n  select id into v from auth.users where lower(email) = lower(trim(p_email));\n  if v is null then raise exception 'no_user'; end if;\n  insert into stay_admins (user_id) values (v) on conflict do nothing;\n  return true;\nend $$;\n\ncreate or replace function stay_list_admins() returns table (email text, me boolean)\nlanguage sql stable security definer set search_path = public, auth as $$\n  select u.email::text, u.id = auth.uid()\n  from stay_admins a join auth.users u on u.id = a.user_id\n  where stay_is_admin()\n  order by a.created_at\n$$;\n\ncreate or replace function stay_remove_admin(p_email text) returns boolean\nlanguage plpgsql security definer set search_path = public, auth as $$\ndeclare v uuid;\nbegin\n  if not stay_is_admin() then raise exception 'not_admin'; end if;\n  select id into v from auth.users where lower(email) = lower(trim(p_email));\n  if v is null or v = auth.uid() then raise exception 'cannot_remove'; end if;\n  delete from stay_admins where user_id = v;\n  return true;\nend $$;\n\nrevoke execute on function stay_add_admin(text) from public, anon;\nrevoke execute on function stay_list_admins() from public, anon;\nrevoke execute on function stay_remove_admin(text) from public, anon;\ngrant execute on function stay_add_admin(text) to authenticated;\ngrant execute on function stay_list_admins() to authenticated;\ngrant execute on function stay_remove_admin(text) to authenticated;\n\n-- 9) 휴대폰 알림 — 새 신청이 들어오면 호스트 휴대폰으로 알림 (앱 아이콘 숫자)\nalter table stay_bookings add column if not exists push_sent boolean not null default false;\ncreate table if not exists stay_push_subs (\n  endpoint text primary key,\n  sub jsonb not null,\n  user_id uuid default auth.uid(),\n  created_at timestamptz default now()\n);\nalter table stay_push_subs enable row level security;\ndrop policy if exists \"stay push admin\" on stay_push_subs;\ncreate policy \"stay push admin\" on stay_push_subs for all using (stay_is_admin()) with check (stay_is_admin());\ngrant select, insert, update, delete on stay_push_subs to authenticated;\ngrant select, insert, update, delete on stay_push_subs to service_role;\n\ncreate extension if not exists pg_net;\ncreate or replace function stay_push_trigger() returns trigger\nlanguage plpgsql security definer set search_path = public, extensions as $$\nbegin\n  begin\n    perform net.http_post(\n      url := 'https://gdjxgdwhjynmszxvlbsr.supabase.co/functions/v1/stay-push',\n      body := jsonb_build_object('id', new.id),\n      headers := '{\"Content-Type\":\"application/json\"}'::jsonb);\n  exception when others then null;\n  end;\n  return new;\nend $$;\ndrop trigger if exists stay_push_on_insert on stay_bookings;\ncreate trigger stay_push_on_insert after insert on stay_bookings\n  for each row when (new.status = 'pending') execute function stay_push_trigger();\n\n-- 10) 예약별 실제 이용료 (할인 등, 만 원 단위 · 비어 있으면 가격표대로)\nalter table stay_bookings add column if not exists fee integer;\n";
@@ -635,7 +644,8 @@ function todayStr(){ return new Intl.DateTimeFormat("en-CA",{timeZone:TZ,year:"n
 function addDays(s,n){ const d = new Date(s+"T00:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
 function diffDays(a,b){ return Math.round((Date.parse(b+"T00:00:00Z") - Date.parse(a+"T00:00:00Z"))/864e5); }
 const WD = "일월화수목금토";
-function fmtD(s){ if(!s) return ""; const d = new Date(s+"T00:00:00Z"); return `${d.getUTCMonth()+1}.${d.getUTCDate()}(${WD[d.getUTCDay()]})`; }
+const WD_EN = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"], MON3 = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function fmtD(s){ if(!s) return ""; const d = new Date(s+"T00:00:00Z"); if(typeof EN === "function" && EN()) return `${MON3[d.getUTCMonth()]} ${d.getUTCDate()} (${WD_EN[d.getUTCDay()]})`; return `${d.getUTCMonth()+1}.${d.getUTCDate()}(${WD[d.getUTCDay()]})`; }
 function fmtDY(s){ const d = new Date(s+"T00:00:00Z"); return `${d.getUTCFullYear()}.${d.getUTCMonth()+1}.${d.getUTCDate()}(${WD[d.getUTCDay()]})`; }
 function fmtPhone(p){ const d = String(p||"").replace(/\D/g,""); if(d.length===11) return d.replace(/(\d{3})(\d{4})(\d{4})/,"$1-$2-$3"); if(d.length===10) return d.replace(/(\d{3})(\d{3})(\d{4})/,"$1-$2-$3"); return d; }
 function shiftMonth(ym,n){ const [y,m] = ym.split("-").map(Number); return new Date(Date.UTC(y,m-1+n,1)).toISOString().slice(0,7); }
@@ -656,9 +666,10 @@ function appUrl(){ try{ return location.href.split("#")[0].split("?")[0]; }catch
 
 let toastTimer;
 function toast(msg){ const t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(()=> t.hidden = true, 2600); }
-async function copy(text, done="복사했어요"){
+async function copy(text, done){
+  if(done === undefined) done = T("복사했어요","Copied");
   try{ await navigator.clipboard.writeText(text); toast(done); }
-  catch(e){ S.dialog = { title:"아래 내용을 길게 눌러 복사하세요", copyText:text, okLabel:"닫기", noCancel:true }; render(); }
+  catch(e){ S.dialog = { title:T("아래 내용을 길게 눌러 복사하세요","Press and hold to copy the text below"), copyText:text, okLabel:T("닫기","Close"), noCancel:true }; render(); }
 }
 
 const ERR = {
@@ -669,10 +680,19 @@ const ERR = {
   bad_guests:"인원을 확인해 주세요.",
   too_many:"확인 대기 중인 신청이 이미 여러 건 있어요. 호스트에게 직접 연락해 주세요."
 };
+const ERR_EN = {
+  overlap:"Those dates were just taken by another request. The calendar has been refreshed — please pick again.",
+  bad_dates:"Please check your dates. They may be outside the minimum or maximum stay.",
+  bad_phone:"Please enter your phone number correctly.",
+  bad_name:"Please enter your name.",
+  bad_guests:"Please check the number of guests.",
+  too_many:"There are already several pending requests. Please contact the host directly."
+};
 function errMsg(e){
   const m = String((e && e.message) || e);
-  for(const k in ERR) if(m.includes(k)) return ERR[k];
-  if(/Failed to fetch|NetworkError|Load failed/i.test(m)) return "인터넷 연결을 확인해 주세요.";
+  for(const k in ERR) if(m.includes(k)) return EN() ? ERR_EN[k] : ERR[k];
+  if(/Failed to fetch|NetworkError|Load failed/i.test(m)) return T("인터넷 연결을 확인해 주세요.","Please check your internet connection.");
+  if(EN() && /stay_no_overlap|exclusion/i.test(m)) return "Those dates overlap with a confirmed booking.";
   if(/no_user/.test(m)) return "그 이메일로 만든 계정이 없어요. 먼저 앱에서 '계정 만들기'를 해 달라고 하세요.";
   if(/cannot_remove/.test(m)) return "본인은 호스트에서 뺄 수 없어요.";
   if(/stay_no_overlap|exclusion/i.test(m)) return "이미 확정된 예약과 날짜가 겹쳐요.";
@@ -1397,6 +1417,16 @@ const S = {
   admin:{ authed:false, checked:false, tab:"bookings", bookings:[], filter:"active", secret:null, draft:null, dirty:false, month:todayStr().slice(0,7), sel:{in:null,out:null}, mode:"login", busy:false, lastPending:null, notify:LS.get("stay_notify",false) }
 };
 S.my.result = null;
+(function(){ let l = null; try{ l = new URLSearchParams(location.search).get("lang"); }catch(e){}
+  if(l === "en" || l === "ko") LS.set("stay_lang", l);
+  S.lang = (l === "en" || l === "ko") ? l : (LS.get("stay_lang", "") || ((navigator.language||"").toLowerCase().startsWith("ko") ? "ko" : (LS.get("stay_my",[]).length ? "ko" : "ko")));
+})();
+function EN(){ return S.lang === "en" && S.view !== "host"; }
+function T(ko, en){ return EN() ? en : ko; }
+function wonText(m){ return "₩" + Math.round((Number(m)||0) * 10000).toLocaleString("en-US"); }
+// 영어판: 달러를 크게, 원화는 작게 (환율을 못 불러오면 원화만)
+function moneyBig(m, plus){ const p = plus ? "+" : ""; if(EN() && S.fx) return `${p}${fmtUsd(usdOf(m))}`; if(EN()) return `${p}${wonText(m)}`; return `${p}${m}<small>만 원</small>`; }
+function moneyLine(m){ if(EN()) return S.fx ? `<b>${fmtUsd(usdOf(m))}</b> <span class="muted small">(${wonText(m)})</span>` : `<b>${wonText(m)}</b>`; return `<b>${m}만 원</b>${S.fx?`<div class="usd">≈ ${fmtUsd(usdOf(m))}</div>`:""}`; }
 
 function setBusy(list){
   S.busy = list || [];
@@ -1407,7 +1437,7 @@ function setBusy(list){
 function lastDay(out){ return addDays(out,-1); }   // 저장은 '나간 다음 날'(배타적), 화면은 '마지막 날'
 function unitOf(){ return Math.max(1, Number(S.content.unitNights)||28); }
 function stepOf(){ return Math.max(1, Number(S.content.stepNights)||7); }
-function weeksLabel(n){ return n % 7 === 0 ? `${n/7}주` : `${n}일`; }
+function weeksLabel(n){ if(EN()) return n % 7 === 0 ? `${n/7} week${n/7>1?"s":""}` : `${n} day${n>1?"s":""}`; return n % 7 === 0 ? `${n/7}주` : `${n}일`; }
 function okLength(n){ const c = S.content, u = unitOf(); return n >= Math.max(u, c.minNights) && n <= c.maxNights && (n - u) % stepOf() === 0; }
 function feeParts(n){
   const c = S.content, u = unitOf(), st = stepOf();
@@ -1422,10 +1452,149 @@ function validCheckout(ci,d){ return okLength(diffDays(ci,d)) && rangeFree(ci,d,
 function pendingIn(a,b){ let n = 0; for(let d=a; d<b; d=addDays(d,1)) n = Math.max(n, (S.pendMap||{})[d] || 0); return n; }
 function rangeFree(a,b,map){ for(let d=a; d<b; d=addDays(d,1)) if(map[d]) return false; return true; }
 
+/* ---------- 영어판 ---------- */
+// 영어판 기본 내용 (호스트가 '내용 편집 › 영어판'에서 고치면 S.content.en 에 저장되어 이 위에 덮어써요)
+const EN_TEXT_KEYS = ["name","tagline","intro","facts","process","amenityNote","amenities","conditions","info","furniture","location","building","stayIntro","checklist","guideItems","notices"];
+function defaultContentEn(){
+  return {
+    name:"Sunlight House",
+    tagline:"A small, sun-filled home on the 15th floor with a view of the Namhansanseong ridge",
+    intro:"A very clean, well-kept home. Lots of sunlight comes in, so it stays warm even in winter, and the view is beautiful when it snows. We open it only to people we know, for short stays. Make yourself at home, just like staying at a friend's place.",
+    facts:["4-min walk to Namwirye Stn","10 min to SRT Suseo by taxi","About 50 m² · 15th floor","1 free parking spot","For 2 adults"],
+    process:[
+      {step:"apply", key:"Pick your dates in the 'Book' tab at the top", title:"Request", body:"Please read the home introduction, the house rules, and what to do before you leave (laundry, cleaning, door code) carefully. If you agree, send a request for your dates."},
+      {step:"confirm", key:"Your booking is confirmed once payment is received", title:"Confirmation", body:"The host will contact you on KakaoTalk (or by email) to verify your identity and share payment details. Once payment is received, your booking is confirmed. If several people request the same dates, we go in order of request. If the person ahead of you cancels, you're next in line."},
+      {step:"checkin", key:"You'll get the door code the day before check-in", title:"Check-in", body:"We'll send you the door code the day before check-in. After you arrive, please change the code by following the house guide. The house guide inside explains how to reset it."},
+      {step:"checkout", key:"Please tell the host your door code when you check out", title:"Check-out", body:"When you check out, please tell the host the door code you used. If you'd rather not share it, reset it to the original code you received before you leave. Otherwise even the owner won't be able to get in."},
+      {step:"change", key:"Tell us about date changes at least a month ahead", title:"Changes", body:"Please let us know about any date changes at least one month before check-in, and please keep to your booked dates out of respect for the neighbors."}
+    ],
+    amenityNote:"Think of it as sharing a friend's furniture and kitchenware.",
+    amenities:[
+      {group:"Space", icon:"area", label:"About 50 m²"},
+      {group:"Space", icon:"bed", label:"Bedroom"},
+      {group:"Space", icon:"sofa", label:"Living room"},
+      {group:"Space", icon:"kitchen", label:"Kitchen"},
+      {group:"Space", icon:"toilet", label:"Bathroom"},
+      {group:"Space", icon:"closet", label:"Closet"},
+      {group:"Space", icon:"closet", label:"Dressing room"},
+      {group:"Space", icon:"cabinet", label:"Storage cabinets"},
+      {group:"Space", icon:"golf", label:"Golf bag storage"},
+      {group:"Included", icon:"parking", label:"1 free parking spot"},
+      {group:"Included", icon:"wifi", label:"Free Wi-Fi", note:"In the home · 1F lounge"},
+      {group:"Included", icon:"tv", label:"Smart TV", note:"News, YouTube, free channels, your own streaming apps (no live Korean broadcast TV)"},
+      {group:"Building & extras", icon:"office", label:"Business lounge", note:"1F · free computer, printer and Wi-Fi"},
+      {group:"Building & extras", icon:"doorlock", label:"Keypad door lock"},
+      {group:"Building & extras", icon:"cctv", label:"CCTV", note:"Building common areas"},
+      {group:"Building & extras", icon:"office", label:"Management office"},
+      {group:"Building & extras", icon:"bidet", label:"Bidet"},
+      {group:"Appliances & living", icon:"fridge", label:"Refrigerator"},
+      {group:"Appliances & living", icon:"gasrange", label:"Gas stove"},
+      {group:"Appliances & living", icon:"induction", label:"Induction cooktop"},
+      {group:"Appliances & living", icon:"sink", label:"Sink"},
+      {group:"Appliances & living", icon:"washer", label:"Washing machine"},
+      {group:"Appliances & living", icon:"aircon", label:"Air conditioning", note:"Fan coil unit"},
+      {group:"Building & extras", icon:"styler", label:"Clothes styler"},
+      {group:"Appliances & living", icon:"microwave", label:"Microwave"},
+      {group:"Appliances & living", icon:"ricecooker", label:"Pressure rice cooker"},
+      {group:"Appliances & living", icon:"kettle", label:"Electric kettle"},
+      {group:"Appliances & living", icon:"dishes", label:"Cookware & dishes", note:"Basic set"},
+      {group:"Appliances & living", icon:"iron", label:"Iron & board"},
+      {group:"Appliances & living", icon:"closet", label:"Hangers", note:"Plenty"},
+      {group:"Appliances & living", icon:"rack", label:"Drying rack"},
+      {group:"Appliances & living", icon:"towel", label:"Towels"},
+      {group:"Appliances & living", icon:"toiletries", label:"Shampoo · body soap"},
+      {group:"Furniture", icon:"bed", label:"Bed for two", note:"Full hotel-style bedding: pillows, duvet and covers"},
+      {group:"Furniture", icon:"blanket", label:"Extra bedding", note:"2 light summer duvets · 2 pillows · 1 single memory-foam mattress (2 in thick) · 1 queen-size blanket"},
+      {group:"Furniture", icon:"sofa", label:"Cushions"},
+      {group:"Furniture", icon:"table", label:"Kitchen island + 2 bar stools"},
+      {group:"Furniture", icon:"sofa", label:"Sofa"},
+      {group:"Please bring", icon:"toiletries", label:"Personal toiletries"},
+      {group:"Please bring", icon:"dishes", label:"Groceries", note:"Feel free to use the seasonings in the kitchen"},
+      {group:"Appliances & living", icon:"hairdryer", label:"Hair dryer"},
+      {group:"Appliances & living", icon:"shoes", label:"Indoor slippers"}
+    ],
+    conditions:[
+      {label:"Check-in", value:"Anytime that suits you on the day."},
+      {label:"Check-out", value:"Anytime that suits you on the day."},
+      {label:"Guests", value:"The bedroom is set up for 2 adults. A single memory-foam mattress and extra bedding are available."},
+      {label:"Pets", value:"Pets, including dogs and cats, are not allowed."},
+      {label:"No smoking", value:"Smoking is not allowed anywhere inside, including the bathroom and by the windows. This includes e-cigarettes."},
+      {label:"Length of stay", value:"The minimum stay is 4 weeks (28 days), and you can extend in 1-week (7-day) steps after that. 4 weeks is exactly 28 days: if you arrive on a Saturday, your last day (check-out) is the Friday of the 4th week, and the next guest arrives the day after."},
+      {label:"Rates", value:"₩1,500,000 for the first 4 weeks · ₩400,000 for each extra week\nIf you add 4 weeks at once (8 or 12 weeks), each extra 4-week block is discounted to ₩1,400,000.\nUSD amounts and payment details are on the 'About' page under 'Payment'."},
+      {label:"Extensions", value:"You can extend during your stay in 1-week steps (₩400,000 per week). Extending by 4 weeks at once gets the same 4-week rate of ₩1,400,000. Extensions are only possible if no one has booked the dates right after yours, so if you're thinking of extending, please let us know early on KakaoTalk."}
+    ],
+    info:[
+      {label:"Size", value:"About 50 m² (15 pyeong)"},
+      {label:"Layout", value:"Bedroom, living room, kitchen, bathroom, closet, storage"},
+      {label:"Interior", value:"Modern, apartment-style layout"},
+      {label:"Kitchen", value:"A U-shaped kitchen with plenty of counter space, plus a fridge and a kimchi fridge — roomier than a typical officetel. Cooking and preparing meals feels just like home"},
+      {label:"Laundry", value:"A built-in household washing machine lets you wash clothes and bedding at home. The drying function is weak, so if you need things dry quickly, the coin laundromats right outside are handy"},
+      {label:"Storage", value:"Plenty of stylish storage space"},
+      {label:"View", value:"15th floor, with an open view of the Namhansanseong mountains and the city"},
+      {label:"Sunlight", value:"Floor-to-ceiling quadruple-glazed windows keep it bright all day"},
+      {label:"Building age", value:"A well-kept officetel built about 6–7 years ago"}
+    ],
+    furniture:[
+      "Queen-size bed — for two, kept very clean",
+      "Kitchen island + 2 bar stools",
+      "Sofa",
+      "Smart TV — live news, YouTube, free 24-hour channels and your own streaming apps over Wi-Fi. Live Korean broadcast TV (KBS, MBC, etc.) is not available."
+    ],
+    location:[
+      {label:"Address", value:"46 Wiryeseoil-ro, Sujeong-gu, Seongnam-si, Gyeonggi-do — EL FORT Halla Vivaldi"},
+      {label:"Subway", value:"4-min walk to Namwirye Station (Line 8)"},
+      {label:"SRT Suseo", value:"Under 10 min by taxi · 15–20 min on bus 331"},
+      {label:"To Gangnam", value:"About 25–30 min by subway · 30–40 min by car"},
+      {label:"To Pangyo", value:"About 25 min by subway · 30–40 min by car"}
+    ],
+    building:[
+      {label:"Common areas", value:"Small but kept clean and fresh, like a hotel"},
+      {label:"Business lounge", value:"1F · free Wi-Fi, computer and printer"},
+      {label:"In the building", value:"Daiso, Olive Young, convenience store, pharmacy, clinics, cafés, restaurants"},
+      {label:"Nearby", value:"Restaurant alley, Tancheon walking trail, café street, markets, coin laundromats, Namhansanseong and more"},
+      {label:"Transport", value:"4-min walk to Namwirye Station (Line 8) · 10 min to SRT Suseo by taxi"}
+    ],
+    stayIntro:"There's no cleaning company, so we ask for a little help, just as you would when staying at a friend's place. The home is small, so it won't take long.",
+    checklist:[
+      "Wash and dry the used bed sheets, pillowcases and towels at a nearby coin laundromat, fold them neatly and leave them on the bed — Note: when you arrive, you'll use the clean bedding and towels the previous guest washed.",
+      "Give the place a basic clean, including the bathroom and kitchen, and put everything back where it was (there's an easy-to-use vacuum and a robot vacuum)",
+      "Wash the dishes you used and put them away, and put the seasonings back too. Please clear out any food left in the fridge — Please do this yourself even if you book the check-out cleaning.",
+      "Close the windows and turn off the lights and appliances",
+      "If you used the heating, set it to 21°C. If you used the air conditioning, please turn it off before you leave",
+      "Door code: when you check out, please tell the host the code you used. If you'd rather not share it, reset it to the original code you received on KakaoTalk before you leave. The house guide inside explains how to reset it."
+    ],
+    guideItems:[
+      {title:"Coin laundry", body:"There's a washing machine at home, but for big loads like duvets or when you need things dried fast, a coin laundromat is handy. There are several right outside."},
+      {title:"Business lounge", body:"The 1F business lounge has free Wi-Fi, a computer and a printer — a quiet place to work."},
+      {title:"Tancheon walking trail", body:"About a 15-minute easy walk from the house, you'll reach the lovely, well-kept Tancheon stream trail. It's a wonderful place for a walk.\nA café street runs along the trail, great for breakfast, with plenty of spots to stop and rest.\nFollow the trail all the way up and you'll find a park where you can walk barefoot on soft earth."},
+      {title:"Restaurants & cafés", body:"Restaurant and café streets start right outside the door. Whichever way you go, there's plenty to eat."},
+      {title:"Groceries", body:"Several markets are within a 10-minute walk. Take a leisurely stroll and pick up whatever you need for cooking."},
+      {title:"Daiso · Olive Young", body:"There's a large Daiso and an Olive Young on the 1st and 2nd floors of the building, handy for household items and cosmetics."},
+      {title:"Pottery studio", body:"A pottery studio is a 15-minute walk away. They offer one-day classes, so you can make a pretty bowl and enjoy a relaxing hobby during your stay."},
+      {title:"Namhansanseong Fortress", body:"Namhansanseong is less than 10 minutes away by car. There are lovely walking paths along the old fortress walls and historic sites, plus plenty of restaurants and cafés — a great place to spend a relaxed day."},
+      {title:"Wirye Tram", body:"A new tram line runs from Exit 3 of Namwirye Station, past Wirye Central Plaza, to northern Wirye. It's in test runs and not open yet, but once it opens it will be an easy way to get around Wirye."}
+    ],
+    notices:[
+      {id:"n1", title:"About this home", body:"This isn't a business. We'd like to share a lovely space with people we know, and plan to keep it open until the end of 2027. After that, we'll decide as God allows ^^\n\nSo payment and identity checks are handled personally by KakaoTalk or email, not in the app.", date:"2026-10-16", pinned:true},
+      {id:"n-cleaning", title:"Check-out cleaning is now available (optional)", body:"You can now have a cleaning company handle the check-out cleaning.\n\nIf you clean yourself before you leave, as usual, there's no extra cost.\n\nIf you'd rather leave without cleaning, a cleaning company will do it for you. In that case, a cleaning fee of ₩150,000 is added.\n\nJust check 'Book check-out cleaning' on the request form. If you decide during your stay, let us know on KakaoTalk or by email at least a week before check-out.", date:"2026-11-06"}
+    ]
+  };
+}
+let _enMemo = null, _enSrc = null, _enOv = null;
+function enContent(){
+  const ko = S.content, ov = (ko && ko.en) || null;
+  if(_enMemo && _enSrc === ko && _enOv === ov) return _enMemo;
+  const base = defaultContentEn(), out = Object.assign({}, ko);
+  EN_TEXT_KEYS.forEach(k => { out[k] = (ov && ov[k] !== undefined && ov[k] !== null && ov[k] !== "") ? ov[k] : base[k]; });
+  _enMemo = out; _enSrc = ko; _enOv = ov; return out;
+}
+function C(){ return EN() ? enContent() : S.content; }
+
 /* ---------- render ---------- */
 const app = document.getElementById("app");
 function render(){
   const y = window.scrollY;
+  try{ document.documentElement.lang = EN() ? "en" : "ko"; }catch(e){}
   app.innerHTML = layout();
   const hc = document.getElementById("heroCar"); if(hc && S.heroIdx) hc.scrollLeft = S.heroIdx * hc.clientWidth;
   window.scrollTo(0,y);
@@ -1442,36 +1611,37 @@ function go(v, fromBack){
 }
 
 function layout(){
-  const c = S.content;
+  const c = S.content ? C() : null;
   const pendingDot = S.admin.authed && S.admin.bookings.some(b => b.status === "pending");
   let body;
-  if(!c) body = S.loadErr ? `<div class="card"><b>내용을 불러오지 못했어요</b><p class="muted">${esc(S.loadErr)}</p><button class="btn" data-a="reload">다시 시도</button></div>` : `<div class="skeleton"></div>`;
+  if(!c) body = S.loadErr ? `<div class="card"><b>${T("내용을 불러오지 못했어요","Couldn't load the page")}</b><p class="muted">${esc(S.loadErr)}</p><button class="btn" data-a="reload">${T("다시 시도","Try again")}</button></div>` : `<div class="skeleton"></div>`;
   else body = ({home:viewHome, book:viewBook, guide:viewGuide, info:viewInfo, my:viewMy, host:viewHost}[S.view])();
   return `
-  ${LIVE ? "" : `<div class="demo">데모 모드 · 서버 연결 전이라 이 기기에만 저장돼요</div>`}
+  ${LIVE ? "" : `<div class="demo">${T("데모 모드 · 서버 연결 전이라 이 기기에만 저장돼요","Demo mode · saved on this device only")}</div>`}
   <header class="top"><div class="wrap">
-    <div class="brand">${S.view !== "home" && S.view !== "host" ? `<button class="nav-back" data-a="navBack" aria-label="뒤로">${icon("back")}</button>` : ""}<button class="brand-home" data-a="go" data-v="home" aria-label="처음 화면으로">${S.view !== "home" && S.view !== "host" ? `<span class="home-ic">${icon("home")}</span>` : `<span class="plaque">15F</span>`}<b>${esc(c ? c.name : "")}</b></button>
+    <div class="brand">${S.view !== "home" && S.view !== "host" ? `<button class="nav-back" data-a="navBack" aria-label="${T("뒤로","Back")}">${icon("back")}</button>` : ""}<button class="brand-home" data-a="go" data-v="home" aria-label="${T("처음 화면으로","Home")}">${S.view !== "home" && S.view !== "host" ? `<span class="home-ic">${icon("home")}</span>` : `<span class="plaque">15F</span>`}<b>${esc(c ? c.name : "")}</b></button>
       <span class="top-actions">
       ${S.view === "host" ? `<button class="btn sm ghost host-chip" data-a="go" data-v="home">손님 화면</button>` : (S.admin.authed || api.session()) ? `<button class="btn sm ghost host-chip" data-a="go" data-v="host">호스트${S.admin.bookings.some(b=>b.status==="pending")?` <span class="hb-dot sm">${S.admin.bookings.filter(b=>b.status==="pending").length}</span>`:""}</button>` : ""}
-      <button class="ver-btn" data-a="hardRefresh" aria-label="새로고침 · 현재 버전 v${VERSION}" title="새로고침">${icon("refresh")}<span>v${VERSION}</span></button>
-      ${S.view === "host" ? "" : `<button class="me-btn${S.view==="my"?" on":""}${LS.get("stay_my",[]).length?" has":""}" data-a="go" data-v="my" aria-label="내 예약" title="내 예약">${icon("person")}</button>`}
+      ${S.view === "host" ? "" : `<span class="lang-sw" role="group" aria-label="Language"><button data-a="setLang" data-l="ko" ${EN()?"":'aria-pressed="true"'}>한글</button><button data-a="setLang" data-l="en" ${EN()?'aria-pressed="true"':""}>EN</button></span>`}
+      <button class="ver-btn" data-a="hardRefresh" aria-label="${T("새로고침","Refresh")} · v${VERSION}" title="${T("새로고침","Refresh")}">${icon("refresh")}<span>v${VERSION}</span></button>
+      ${S.view === "host" ? "" : `<button class="me-btn${S.view==="my"?" on":""}${LS.get("stay_my",[]).length?" has":""}" data-a="go" data-v="my" aria-label="${T("내 예약","My booking")}" title="${T("내 예약","My booking")}">${icon("person")}</button>`}
       </span>
     </div>
-    <nav class="tabs" aria-label="메뉴">
-      ${[["home","소개"],["book","예약"],["guide","이용안내"],["info","공지·연락"]].map(([v,l]) => `<button data-a="go" data-v="${v}" ${S.view===v?'aria-current="page"':""}>${l}</button>`).join("")}
+    <nav class="tabs" aria-label="${T("메뉴","Menu")}">
+      ${(EN() ? [["home","About"],["book","Book"],["guide","Guide"],["info","Notice"]] : [["home","소개"],["book","예약"],["guide","이용안내"],["info","공지·연락"]]).map(([v,l]) => `<button data-a="go" data-v="${v}" ${S.view===v?'aria-current="page"':""}>${l}</button>`).join("")}
     </nav>
   </div></header>
   ${S.view !== "host" && S.admin.authed ? hostBanner() : ""}
   <main class="wrap">${body}</main>
   <footer class="wrap"><div class="row">
     <span>© 2026 Jenny Ryu · v${VERSION}</span>
-    <span class="row"><button data-a="go" data-v="host">호스트${pendingDot ? " •" : ""}</button></span>
+    <span class="row"><button data-a="go" data-v="host">${T("호스트","Host")}${pendingDot ? " •" : ""}</button></span>
   </div></footer>
   ${S.dialog ? viewDialog() : ""}
   ${S.trans ? viewTrans() : ""}
   ${S.notifyModal && S.submitted && !isNotified(S.submitted.code) ? viewNotifyModal() : ""}
   ${S.lightbox !== null && c && allPhotos()[S.lightbox] ? viewLightbox() : ""}
-  ${S.mapOpen ? `<div class="lightbox map" data-a="mapClose"><img src="${MAP_IMG}" alt="집 주변 동네 지도"><p>주황 먹거리 · 초록 마켓 · 파랑 카페거리 · 빨강 도자기 공방 · 보라 공원 (보라색 표시)</p><div class="row"><a href="${MAP_IMG}" target="_blank" rel="noopener">원본으로 열어 확대하기</a><button class="btn sm" data-a="mapClose">닫기</button></div></div>` : ""}`;
+  ${S.mapOpen ? `<div class="lightbox map" data-a="mapClose"><img src="${MAP_IMG}" alt="${T("집 주변 동네 지도","Neighborhood map")}"><p>${T("주황 먹거리 · 초록 마켓 · 파랑 카페거리 · 빨강 도자기 공방 · 보라 공원 (보라색 표시)","Orange food · Green markets · Blue café street · Red pottery studio · Purple parks")}</p><div class="row"><a href="${MAP_IMG}" target="_blank" rel="noopener">${T("원본으로 열어 확대하기","Open full size to zoom")}</a><button class="btn sm" data-a="mapClose">${T("닫기","Close")}</button></div></div>` : ""}`;
 }
 
 /* ---------- guest: home ---------- */
@@ -1492,38 +1662,47 @@ function heroCarousel(c){
   photoGroups().forEach(g => g.items.forEach(p => { const i = n++; if(g.key === "in" || g.key === "view") top.push({...p, i}); }));
   const slides = top;
   const cur = Math.min(S.heroIdx||0, slides.length-1);
-  return `<div class="hero-car" id="heroCar">${slides.map((p,k) => `<figure class="hc-slide">${p.i===null ? `<img src="${esc(p.url)}" alt="${esc(c.name)} 주방과 거실">` : `<button data-a="lightbox" data-i="${p.i}" aria-label="${esc(p.caption||"사진")} 크게 보기"><img src="${esc(p.url)}" alt="${esc(p.caption||"집 사진")}" ${k>1?'loading="lazy"':""} decoding="async"></button>`}${p.caption?`<figcaption>${esc(p.caption)}</figcaption>`:""}</figure>`).join("")}</div>
+  return `<div class="hero-car" id="heroCar">${slides.map((p,k) => `<figure class="hc-slide">${p.i===null ? `<img src="${esc(p.url)}" alt="${esc(c.name)}">` : `<button data-a="lightbox" data-i="${p.i}" aria-label="${esc(p.caption||T("사진","Photo"))}"><img src="${esc(p.url)}" alt="${esc(p.caption||T("집 사진","Photo"))}" ${k>1?'loading="lazy"':""} decoding="async"></button>`}${p.caption?`<figcaption>${esc(p.caption)}</figcaption>`:""}</figure>`).join("")}</div>
     <span class="hc-count" id="hcCount">${cur+1} / ${slides.length}</span>
     <div class="hc-dots" id="hcDots">${slides.map((_,k)=>`<i class="${k===cur?"on":""}"></i>`).join("")}</div>`;
 }
 function viewHome(){
-  const c = S.content, t = todayStr();
+  const c = C(), t = todayStr();
   const pinned = c.notices.filter(n => n.pinned);
   const hero = heroCarousel(c);
   return `<div class="sections">
     ${installCard(true)}
     <section>
-      <div class="hero">${hero}<span class="floor">15F · 남한산성 view</span></div>
+      <div class="hero">${hero}<span class="floor">${T("15F · 남한산성 view","15F · Namhansanseong view")}</span></div>
       <div class="title-block">
         <h1>${esc(c.name)}</h1>
         <p class="muted">${esc(c.tagline)}</p>
       </div>
       <div class="facts">${c.facts.map(f => `<span class="fact">${esc(f)}</span>`).join("")}</div>
-      <button class="btn primary block" data-a="go" data-v="book">빈 날짜 보고 예약하기</button>
+      <button class="btn primary block" data-a="go" data-v="book">${T("빈 날짜 보고 예약하기","See open dates & book")}</button>
     </section>
     ${priceCard(true)}
     ${payCard()}
-    <section class="card">${sh("How it works","예약은 이렇게 진행돼요")}${processBlock(c)}</section>
+    <section class="card">${sh("How it works",T("예약은 이렇게 진행돼요","How booking works"))}${processBlock(c)}</section>
     ${pinned.length ? `<section>${pinned.map(n => `<div class="notice"><b>${esc(n.title)}</b><p class="small">${nl(n.body)}</p></div>`).join("")}</section>` : ""}
     <section><p>${nl(c.intro)}</p></section>
-    <section class="panel">${sh("Space","공간")}${kv(c.info)}</section>
-    <section class="panel">${sh("Neighborhood","건물과 동네")}${kv(c.building)}</section>
-    <section class="panel">${sh("Amenities","시설 및 비품 안내")}${c.amenityNote?`<p class="small muted">${esc(c.amenityNote)}</p>`:""}${amenitiesBlock(c)}</section>
-    ${(() => { let n = 0; return `<section class="panel">${sh("Neighborhood","동네 사진")}<p class="small muted ph-hint">집 안과 창밖 사진은 맨 위 큰 사진을 손가락으로 좌우로 넘겨 보세요. 사진을 누르면 크게 볼 수 있어요.</p>${photoGroups().map(g => (g.key === "in" || g.key === "view") ? ((n += g.items.length), "") : `<div class="ph-group"><h3>${g.title} <span class="small muted">${g.items.length}장</span></h3>${g.desc?`<p class="small muted">${g.desc}</p>`:""}<div class="gallery">${g.items.map(p => { const i = n++; return `<figure><button data-a="lightbox" data-i="${i}" aria-label="${esc(p.caption||"사진")} 크게 보기"><img src="${esc(p.thumb||p.url)}" alt="${esc(p.caption||"집 사진")}" loading="lazy" decoding="async"><span class="zoom" aria-hidden="true">⤢</span></button>${p.caption?`<figcaption>${esc(p.caption)}</figcaption>`:""}</figure>`; }).join("")}</div></div>`).join("")}</section>`; })()}
-    <section class="card"><h3>친구 집처럼 머물러 주세요</h3><p class="small">${nl(c.stayIntro)}</p><button class="btn sm" data-a="go" data-v="guide">객실 이용 안내 및 준수사항</button></section>
+    <section class="panel">${sh("Space",T("공간","The space"))}${kv(c.info)}</section>
+    <section class="panel">${sh("Neighborhood",T("건물과 동네","Building & neighborhood"))}${kv(c.building)}</section>
+    <section class="panel">${sh("Amenities",T("시설 및 비품 안내","Amenities"))}${c.amenityNote?`<p class="small muted">${esc(c.amenityNote)}</p>`:""}${amenitiesBlock(c)}</section>
+    ${(() => { let n = 0; return `<section class="panel">${sh("Neighborhood",T("동네 사진","Neighborhood photos"))}<p class="small muted ph-hint">${T("집 안과 창밖 사진은 맨 위 큰 사진을 손가락으로 좌우로 넘겨 보세요. 사진을 누르면 크게 볼 수 있어요.","Swipe the large photo at the top to see the inside and the view. Tap any photo to enlarge it.")}</p>${photoGroups().map(g => (g.key === "in" || g.key === "view") ? ((n += g.items.length), "") : `<div class="ph-group"><h3>${g.title} <span class="small muted">${g.items.length}${T("장"," photos")}</span></h3>${g.desc?`<p class="small muted">${g.desc}</p>`:""}<div class="gallery">${g.items.map(p => { const i = n++; return `<figure><button data-a="lightbox" data-i="${i}" aria-label="${esc(p.caption||T("사진","Photo"))}"><img src="${esc(p.thumb||p.url)}" alt="${esc(p.caption||T("집 사진","Photo"))}" loading="lazy" decoding="async"><span class="zoom" aria-hidden="true">⤢</span></button>${p.caption?`<figcaption>${esc(p.caption)}</figcaption>`:""}</figure>`; }).join("")}</div></div>`).join("")}</section>`; })()}
+    <section class="card"><h3>${T("친구 집처럼 머물러 주세요","Stay as you would at a friend's place")}</h3><p class="small">${nl(c.stayIntro)}</p><button class="btn sm" data-a="go" data-v="guide">${T("객실 이용 안내 및 준수사항","House guide & rules")}</button></section>
   </div>`;
 }
 function payCard(){
+  if(EN()) return `<section class="card pay-card">${sh("Payment","Payment")}
+    <ul class="pay-list">
+      <li><b>Where to pay</b><span>After you request, the host will send the amount and payment details on <b>KakaoTalk</b> (or by <b>email</b> if you don't use KakaoTalk). You can pay in KRW to a Korean bank account, or in USD with a US transfer such as Zelle.</span></li>
+      <li><b>Deadline</b><span>Please pay <b>within 48 hours</b> of receiving the payment details. If payment isn't received in time, the request is cancelled.</span></li>
+      <li><b>Confirmation</b><span>Once payment is received, your booking is confirmed and shows as <b>'Confirmed'</b> under 'My booking' in the app.</span></li>
+      <li><b>Cleaning<small>Optional</small></b><span>If you book the check-out cleaning, a ₩150,000${S.fx?` (about ${fmtUsd(usdOf(15))})`:""} cleaning fee is added — just pay it together with your stay.</span></li>
+    </ul>
+    <p class="small fx-note">💵 <b>Paying in USD</b><br>Rates are set in Korean won. If you pay in dollars, we use the <b>standard exchange rate on the day you request</b>.${S.fx ? ` Today it's ${fxLine()}, which is what the dollar amounts on this page use.` : ""} The rate is the official daily reference rate published by the European Central Bank, so it may differ by a few dollars from what you see elsewhere. <b>Simply pay the exact dollar amount the host sends you.</b></p>
+  </section>`;
   return `<section class="card pay-card">${sh("Payment","입금 안내")}
     <ul class="pay-list">
       <li><b>입금 계좌</b><span>신청 후 카톡 <b>1:1 예약 상담방</b>으로 호스트가 금액과 입금 계좌를 알려 드려요. 원화는 한국 계좌로, 달러는 Zelle 같은 미국 송금 방법으로 보내실 수 있어요.</span></li>
@@ -1537,20 +1716,25 @@ function payCard(){
 function priceCard(full){
   const c = S.content, u = unitOf(), st = stepOf(), F = Number(c.firstPrice)||0, W = Number(c.weekPrice)||0, N = Number(c.nextPrice)||0;
   const uw = weeksLabel(u), sw = weeksLabel(st);
-  const tiles = `<div class="price-tiles">
+  const won = m => EN() ? `<i class="pt-won">${wonText(m)}</i>` : "";
+  const tiles = EN() ? `<div class="price-tiles">
+      <div class="pt main"><span>First ${uw}</span><b>${moneyBig(F)}</b>${won(F)}<em>Minimum stay</em></div>
+      <div class="pt deal"><span>Each extra ${uw}</span><b>${moneyBig(N,true)}</b>${won(N)}<em>${F-N>0?`Save ${S.fx?fmtUsd(usdOf(F-N)):wonText(F-N)}`:"Long-stay rate"}</em></div>
+      <div class="pt"><span>Each extra ${sw.replace(/s$/,"")}</span><b>${moneyBig(W,true)}</b>${won(W)}<em>Weekly extension</em></div>
+    </div>` : `<div class="price-tiles">
       <div class="pt main"><span>첫 ${uw}</span><b>${F}<small>만 원</small></b><em>최소 기간</em></div>
       <div class="pt deal"><span>${uw} 추가 시</span><b>+${N}<small>만 원</small></b><em>${F-N>0?`${F-N}만 원 할인`:"장기 할인"}</em></div>
       <div class="pt"><span>${sw} 추가 시</span><b>+${W}<small>만 원</small></b><em>${sw} 단위 연장</em></div>
     </div>`;
-  if(!full) return `<div class="price-mini">${tiles}<p class="small unit-note">예약은 기본 <b>${uw} 단위</b>로 진행돼요. ${uw}보다 짧게 머무셔야 하면 호스트에게 직접 문의해 주세요.</p><button class="linkish" data-a="go" data-v="guide">예약하기 전에 이용 안내 확인하기 ›</button></div>`;
+  if(!full) return `<div class="price-mini">${tiles}<p class="small unit-note">${T(`예약은 기본 <b>${uw} 단위</b>로 진행돼요. ${uw}보다 짧게 머무셔야 하면 호스트에게 직접 문의해 주세요.`,`Bookings are made in <b>${u/7}-week blocks</b>. If you need a shorter stay, please contact the host directly.`)}</p><button class="linkish" data-a="go" data-v="guide">${T("예약하기 전에 이용 안내 확인하기 ›","Read the house guide before booking ›")}</button></div>`;
   const ex = [u, u+st, u+2*st, 2*u, 3*u].filter((n,i,a)=> n <= c.maxNights && a.indexOf(n)===i);
-  return `<section class="card price-card">${sh("Rates","숙박 요금")}
+  return `<section class="card price-card">${sh("Rates",T("숙박 요금","Rates"))}
     ${tiles}
-    <table class="price-table"><thead><tr><th>머무는 기간</th><th>총 요금</th></tr></thead><tbody>
-      ${ex.map(n => { const f = feeParts(n); return f ? `<tr${f.sets?' class="deal"':""}><td>${weeksLabel(n)} <span class="muted small">(${n}일)</span></td><td><b>${f.fee}만 원</b>${f.sets?` <span class="tag">할인</span>`:""}${S.fx?`<div class="usd">≈ ${fmtUsd(usdOf(f.fee))}</div>`:""}</td></tr>` : ""; }).join("")}
+    <table class="price-table"><thead><tr><th>${T("머무는 기간","Length of stay")}</th><th>${T("총 요금","Total")}</th></tr></thead><tbody>
+      ${ex.map(n => { const f = feeParts(n); return f ? `<tr${f.sets?' class="deal"':""}><td>${weeksLabel(n)} <span class="muted small">(${n}${T("일"," days")})</span></td><td>${moneyLine(f.fee)}${f.sets?` <span class="tag">${T("할인","Save")}</span>`:""}</td></tr>` : ""; }).join("")}
     </tbody></table>
-    <p class="small muted">머무는 중에도 ${sw} 단위로 연장할 수 있고, ${uw}를 한 번에 연장하면 똑같이 할인돼요. (뒤에 다음 예약이 없을 때)</p>
-    <p class="small price-note">상업용으로 운영하는 곳이 아니어서, 당분간 <b>보증금 · 관리비 · 기타 부대시설 이용료는 따로 받지 않아요.</b><br>햇살집은 <b>퇴실 청소를 직접 해 주시는 조건</b>으로 이용하셔서 비용이 더 저렴해요. 하지만 편의를 위해 퇴실 청소 서비스도 마련했어요. 청소비 15만 원을 추가하시면 청소와 세탁 수고 없이 퇴실하실 수 있어요. (설거지와 제자리 정리는 직접 해 주셔야 하니 매너 부탁드려요)</p>
+    <p class="small muted">${T(`머무는 중에도 ${sw} 단위로 연장할 수 있고, ${uw}를 한 번에 연장하면 똑같이 할인돼요. (뒤에 다음 예약이 없을 때)`,`You can extend during your stay week by week, and extending by ${uw} at once gets the same discount (if the following dates are free).`)}</p>
+    ${EN() ? `<p class="small price-note">As this isn't a commercial rental, for now <b>there is no deposit, maintenance fee or facility fee.</b><br>The rates are lower because <b>you clean before you check out</b>. For convenience, a check-out cleaning service is also available: add a ₩150,000${S.fx?` (about ${fmtUsd(usdOf(15))})`:""} cleaning fee and you can leave without cleaning or laundry. (Please still wash your dishes and put things back — thank you!)</p>` : `<p class="small price-note">상업용으로 운영하는 곳이 아니어서, 당분간 <b>보증금 · 관리비 · 기타 부대시설 이용료는 따로 받지 않아요.</b><br>햇살집은 <b>퇴실 청소를 직접 해 주시는 조건</b>으로 이용하셔서 비용이 더 저렴해요. 하지만 편의를 위해 퇴실 청소 서비스도 마련했어요. 청소비 15만 원을 추가하시면 청소와 세탁 수고 없이 퇴실하실 수 있어요. (설거지와 제자리 정리는 직접 해 주셔야 하니 매너 부탁드려요)</p>`}
   </section>`;
 }
 function fv(form,name){ return esc(S.f[form+"."+name] ?? ""); }
@@ -1607,20 +1791,25 @@ const ICONS = {
 };
 function icon(k){ return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.dot}</svg>`; }
 const AM_GROUPS = ["공간","가구","가전·생활","기본 제공","추가 시설","준비해 오세요"];
+const AM_GROUPS_EN = ["Space","Furniture","Appliances & living","Included","Building & extras","Please bring"];
 function amenitiesBlock(c){
-  const groups = AM_GROUPS.map(g => [g, c.amenities.filter(a => a.group === g)]).filter(([,l]) => l.length);
-  return groups.map(([g,list]) => `<div class="am-group${g==="준비해 오세요"?" bring":""}"><h3>${esc(g)}</h3><div class="am-grid">${list.map(a => `<div class="am">${icon(a.icon)}<span>${esc(a.label)}${a.note?`<small>${esc(a.note)}</small>`:""}</span></div>`).join("")}</div></div>`).join("");
+  const G = EN() ? AM_GROUPS_EN : AM_GROUPS;
+  const groups = G.map(g => [g, c.amenities.filter(a => a.group === g)]).filter(([,l]) => l.length);
+  return groups.map(([g,list]) => `<div class="am-group${g==="준비해 오세요"||g==="Please bring"?" bring":""}"><h3>${esc(g)}</h3><div class="am-grid">${list.map(a => `<div class="am">${icon(a.icon)}<span>${esc(a.label)}${a.note?`<small>${esc(a.note)}</small>`:""}</span></div>`).join("")}</div></div>`).join("");
 }
 function processBlock(c){
   return `<ol class="proc">${c.process.map(p => `<li>${icon(p.step)}<div><b>${esc(p.title)}</b>${p.key ? `<em class="proc-key">${esc(p.key)}</em>` : ""}<p>${nl(p.body)}</p>${p.step === "apply" ? openChatNote() : ""}</div></li>`).join("")}</ol>`;
 }
 // 오픈채팅이 공개방인 줄 알고 망설이는 분들을 위한 안내 (예약 신청 단계 아래)
 function openChatNote(){
+  if(EN()) return `<div class="oc-note"><b>💬 After you request, please message the host</b>
+    <p>We'll connect you to a <b>private 1:1 KakaoTalk chat</b> with the host. Only you and the host can see it — <b>it isn't public.</b></p>
+    <p>No KakaoTalk? That's fine — you can reach the host by <b>email</b> instead. Payment details, check-in information and the door code are sent this way, so please get in touch 🙏</p></div>`;
   return `<div class="oc-note"><b>💬 신청 후에는 꼭 카톡 '1:1 예약 상담방'으로 연락해 주세요</b>
     <p>신청하시면 카톡 오픈채팅 <b>1:1 예약 상담방</b>으로 연결해 드려요. 이 방은 호스트와 신청자 두 사람만 대화하는 1:1 방으로, <b>다른 사람에게는 공개되지 않아요.</b></p>
     <p>입금·입실 안내와 출입 비밀번호를 이 방으로 보내 드려야 순조롭게 진행할 수 있어요. 꼭 협조 부탁드려요 🙏</p></div>`;
 }
-function sh(en,ko){ return `<div class="sec-head"><span class="eyebrow">${esc(en)}</span><h2>${esc(ko)}</h2></div>`; }
+function sh(en,ko){ return EN() ? `<div class="sec-head"><h2>${esc(ko)}</h2></div>` : `<div class="sec-head"><span class="eyebrow">${esc(en)}</span><h2>${esc(ko)}</h2></div>`; }
 function kv(list){ return `<dl class="kv">${list.map(x => `<dt>${esc(x.label)}</dt><dd>${nl(x.value)}</dd>`).join("")}</dl>`; }
 
 /* ---------- guest: book ---------- */
@@ -1629,12 +1818,12 @@ function calendar(ym, opts){
   const canPrev = opts.allowPast || ym > t.slice(0,7);
   return `<div class="stack">
     <div class="cal-head">
-      <button class="btn sm" data-a="${opts.navAction}" data-n="-1" ${canPrev?"":"disabled"} aria-label="이전 달">‹</button>
-      <b>${y}년 ${m}월</b>
-      <button class="btn sm" data-a="${opts.navAction}" data-n="1" aria-label="다음 달">›</button>
+      <button class="btn sm" data-a="${opts.navAction}" data-n="-1" ${canPrev?"":"disabled"} aria-label="${T("이전 달","Previous month")}">‹</button>
+      <b>${EN() ? `${["January","February","March","April","May","June","July","August","September","October","November","December"][m-1]} ${y}` : `${y}년 ${m}월`}</b>
+      <button class="btn sm" data-a="${opts.navAction}" data-n="1" aria-label="${T("다음 달","Next month")}">›</button>
     </div>
     <div class="cal${opts.compact?" compact":""}" role="grid">
-      ${[...WD].map(w => `<div class="wd">${w}</div>`).join("")}
+      ${(EN() ? ["S","M","T","W","T","F","S"] : [...WD]).map(w => `<div class="wd">${w}</div>`).join("")}
       ${cells.map(d => d ? opts.cell(d,t) : `<span class="empty"></span>`).join("")}
     </div>
   </div>`;
@@ -1647,44 +1836,57 @@ function guestCell(d,t){
   else if(st) cls.push("booked");
   else if(pq) cls.push("pending");
   if(d === t) cls.push("today");
-  if(ci && d === ci){ cls.push("sel"); sub = "체크인"; }
-  else if(co && d === lastDay(co)){ cls.push("sel"); sub = "체크아웃"; }
+  if(ci && d === ci){ cls.push("sel"); sub = T("체크인","In"); }
+  else if(co && d === lastDay(co)){ cls.push("sel"); sub = T("체크아웃","Out"); }
   else if(ci && co && d > ci && d < lastDay(co)) cls.push("inrange");
-  else if(ci && d > ci && validCheckout(ci,addDays(d,1))){ cls.push("goal"); sub = weeksLabel(diffDays(ci,d)+1); }
-  if(!sub && st && d >= t) sub = "확정";
-  else if(!sub && pq && d >= t) sub = `대기 ${pq}`;
+  else if(ci && d > ci && validCheckout(ci,addDays(d,1))){ cls.push("goal"); sub = EN() ? `${(diffDays(ci,d)+1)/7}w` : weeksLabel(diffDays(ci,d)+1); }
+  if(!sub && st && d >= t) sub = T("확정","Booked");
+  else if(!sub && pq && d >= t) sub = T(`대기 ${pq}`,`Wait ${pq}`);
   const dd = Number(d.slice(8));
-  return `<button class="${cls.join(" ")}" data-a="pick" data-d="${d}" aria-label="${fmtD(d)}${st?" 예약 확정":pq?` 신청 ${pq}건`:""}">${dd}${sub?`<small>${sub}</small>`:""}</button>`;
+  return `<button class="${cls.join(" ")}" data-a="pick" data-d="${d}" aria-label="${fmtD(d)}${st?T(" 예약 확정"," booked"):pq?T(` 신청 ${pq}건`,` ${pq} pending`):""}">${dd}${sub?`<small>${sub}</small>`:""}</button>`;
 }
 function viewBook(){
-  const c = S.content;
+  const c = C();
   if(S.submitted) return viewSubmitted();
   const {in:ci, out:co} = S.sel, n = ci && co ? diffDays(ci,co) : 0;
   return `<div class="sections">
     <section id="bookcal">
       ${priceCard(false)}
-      ${sh("Calendar","날짜 고르기")}
-      <p class="small muted">체크인 날짜를 누르면 4주(28일)가 자동으로 잡혀요. 아래 [+1주]로 늘릴 수 있어요.</p>
-      <div class="legend"><span><i class="sw"></i>가능</span><span><i class="sw p"></i>대기 중 · 신청 가능</span><span><i class="sw b"></i>예약 확정</span><span><i class="sw s"></i>선택</span></div>
+      ${sh("Calendar",T("날짜 고르기","Choose your dates"))}
+      <p class="small muted">${T("체크인 날짜를 누르면 4주(28일)가 자동으로 잡혀요. 아래 [+1주]로 늘릴 수 있어요.","Tap a check-in date and 4 weeks (28 days) are selected automatically. Use [+1 wk] below to extend.")}</p>
+      <div class="legend"><span><i class="sw"></i>${T("가능","Available")}</span><span><i class="sw p"></i>${T("대기 중 · 신청 가능","Pending · can still request")}</span><span><i class="sw b"></i>${T("예약 확정","Booked")}</span><span><i class="sw s"></i>${T("선택","Selected")}</span></div>
       ${calendar(S.month,{navAction:"month",cell:guestCell,compact:true})}
     </section>
     <section id="bookterms">
-      ${sh("Step 1","이용 안내")}
+      ${sh("Step 1",T("이용 안내","Step 1 · House rules"))}
       ${kv(c.conditions)}
     </section>
     ${bookAgree()}
-    ${ci && co ? bookForm(n) : `<p class="small muted center-note">달력에서 날짜를 고르면 여기에 신청서가 열려요.</p>`}
+    ${ci && co ? bookForm(n) : `<p class="small muted center-note">${T("달력에서 날짜를 고르면 여기에 신청서가 열려요.","Choose your dates on the calendar and the request form will open here.")}</p>`}
   </div>
   <div class="selfix-space"></div>
   <div class="selfix" role="status" aria-live="polite"><div class="selfix-in">
-    ${!ci ? `<div class="grow"><b>체크인 날짜를 골라 주세요</b><div class="small muted">달력에서 들어올 날을 먼저 눌러요</div></div>`
-      : !co ? `<div class="grow"><b>${fmtD(ci)} 체크인</b><div class="small muted">초록 테두리 날짜를 눌러 기간을 정해 주세요</div></div><button class="btn sm ghost" data-a="clearSel">다시</button>`
-      : `<div class="selfix-col"><div class="selfix-row"><div class="grow"><b class="selfix-dates">${fmtD(ci)} → ${fmtD(lastDay(co))}</b><div class="small">${n}일 · ${weeksLabel(n)}${feeParts(n)?` · <b>예상 ${feeParts(n).fee}만 원</b>${S.fx?` <span class="muted">(≈ ${fmtUsd(usdOf(feeParts(n).fee))})</span>`:""}${feeParts(n).sets?` <span class="selfix-wait">장기 할인</span>`:""}`:""}${pendingIn(ci,co)?` · <span class="selfix-wait">대기 ${pendingIn(ci,co)+1}순위</span>`:""}</div></div>
-         <button class="btn sm ghost" data-a="clearSel">다시</button></div>
-         <div class="selfix-row"><button class="btn sm" data-a="stepWeek" data-n="-1" ${diffDays(ci,co) <= Math.max(unitOf(),S.content.minNights) ? "disabled":""}>−1주</button><button class="btn sm" data-a="stepWeek" data-n="1">+1주</button><button class="btn sm primary grow" data-a="toForm">신청서 작성하기 ↓</button></div></div>`}
+    ${!ci ? `<div class="grow"><b>${T("체크인 날짜를 골라 주세요","Choose your check-in date")}</b><div class="small muted">${T("달력에서 들어올 날을 먼저 눌러요","Tap the day you'll arrive on the calendar")}</div></div>`
+      : !co ? `<div class="grow"><b>${T(`${fmtD(ci)} 체크인`,`Check-in ${fmtD(ci)}`)}</b><div class="small muted">${T("초록 테두리 날짜를 눌러 기간을 정해 주세요","Tap a green-outlined date to set your stay")}</div></div><button class="btn sm ghost" data-a="clearSel">${T("다시","Reset")}</button>`
+      : `<div class="selfix-col"><div class="selfix-row"><div class="grow"><b class="selfix-dates">${fmtD(ci)} → ${fmtD(lastDay(co))}</b><div class="small">${EN() ? `${n} days` : `${n}일 · ${weeksLabel(n)}`}${feeParts(n)?(EN() ? ` · <b>Est. ${S.fx?fmtUsd(usdOf(feeParts(n).fee)):wonText(feeParts(n).fee)}</b>${S.fx?` <span class="muted">(${wonText(feeParts(n).fee)})</span>`:""}` : ` · <b>예상 ${feeParts(n).fee}만 원</b>${S.fx?` <span class="muted">(≈ ${fmtUsd(usdOf(feeParts(n).fee))})</span>`:""}`)+(feeParts(n).sets?` <span class="selfix-wait">${T("장기 할인","Long-stay rate")}</span>`:""):""}${pendingIn(ci,co)?` · <span class="selfix-wait">${T(`대기 ${pendingIn(ci,co)+1}순위`,`#${pendingIn(ci,co)+1} in line`)}</span>`:""}</div></div>
+         <button class="btn sm ghost" data-a="clearSel">${T("다시","Reset")}</button></div>
+         <div class="selfix-row"><button class="btn sm" data-a="stepWeek" data-n="-1" ${diffDays(ci,co) <= Math.max(unitOf(),S.content.minNights) ? "disabled":""}>${T("−1주","−1 wk")}</button><button class="btn sm" data-a="stepWeek" data-n="1">${T("+1주","+1 wk")}</button><button class="btn sm primary grow" data-a="toForm">${T("신청서 작성하기 ↓","Fill in request ↓")}</button></div></div>`}
   </div></div>`;
 }
 function bookAgree(){
+  if(EN()) return `<section id="bookform">
+    ${sh("Step 2","Step 2 · Before you book")}
+    <div class="callout flow-note"><b>What happens after you request</b>
+      <ol class="small">
+        <li>Your request first shows as <b>'Pending'</b>.</li>
+        <li>Right after you request, use the button that appears to message the host in the <b>private 1:1 KakaoTalk chat</b>, or by <b>email</b> if you don't use KakaoTalk.</li>
+        <li>The host will send you the payment details there.</li>
+        <li><b>If payment isn't received within 48 hours of the payment details, the request is cancelled.</b></li>
+        <li>Once payment is received, it changes to <b>'Confirmed'</b>. You can check this under 'My booking' in the app.</li>
+      </ol>
+    </div>
+    ${mustRead()}
+  </section>`;
   return `<section id="bookform">
     ${sh("Step 2","예약 전 동의 사항")}
     <div class="callout flow-note"><b>신청 후 진행 순서</b>
@@ -1700,7 +1902,8 @@ function bookAgree(){
   </section>`;
 }
 function bookForm(n){
-  const c = S.content;
+  const c = C();
+  if(EN()) return bookFormEn(n, c);
   return `<section id="bookfields-wrap">
     ${(()=>{ const q = pendingIn(S.sel.in,S.sel.out); return q ? `<div class="wait"><b>먼저 신청하신 분이 ${q}명 있어요</b><p class="small">지금 신청하시면 대기 ${q+1}순위가 돼요. 앞 분의 예약이 취소되면 다음 순서로 이용하실 수 있어요. 진행 상황은 '내 예약'에서 볼 수 있어요.</p></div>` : ""; })()}
     <div id="bookfields" class="fields-head">${sh("Step 3","신청서 작성")}<p class="small muted">위 동의 사항을 확인하셨다면, 아래 신청서를 작성하시어 제출해 주세요.</p></div>
@@ -1728,28 +1931,58 @@ function bookForm(n){
     <div class="callout warn">신분증, 계좌, 결제 정보는 여기에 적지 마세요. 확인이 필요하면 호스트가 카톡이나 이메일로 따로 연락드려요.</div>
   </section>`;
 }
+function bookFormEn(n, c){
+  return `<section id="bookfields-wrap">
+    ${(()=>{ const q = pendingIn(S.sel.in,S.sel.out); return q ? `<div class="wait"><b>${q} ${q>1?"people have":"person has"} already requested these dates</b><p class="small">If you request now, you'll be #${q+1} in line. If the people ahead of you cancel, you're next. You can follow progress under 'My booking'.</p></div>` : ""; })()}
+    <div id="bookfields" class="fields-head">${sh("Step 3","Step 3 · Request form")}<p class="small muted">If you agree to the above, please fill in and send the form below.</p></div>
+    <form class="stack" data-form="book" novalidate>
+      <h4 class="sub-h">Your details</h4>
+      <label class="f">Name<input type="text" id="bf-name" name="name" autocomplete="name" maxlength="40" value="${fv("book","name")}" required></label>
+      <label class="f">Mobile number <span class="opt">(required · used by the host to contact you and to look up 'My booking'. US numbers are fine)</span><input type="tel" id="bf-phone" name="phone" inputmode="tel" autocomplete="tel" placeholder="650-000-0000 / 010-0000-0000" value="${fv("book","phone")}" required></label>
+      <label class="f">Email <span class="opt">(recommended if you don't use KakaoTalk)</span><input type="email" id="bf-email" name="email" autocomplete="email" maxlength="80" value="${fv("book","email")}"></label>
+      <label class="f">KakaoTalk ID <span class="opt">(optional)</span><input type="text" id="bf-kakao" name="kakao" maxlength="40" value="${fv("book","kakao")}"></label>
+      <h4 class="sub-h">Who's staying</h4>
+      <p class="small muted" style="margin:0">※ If the guest is not you or an immediate family member, please ask the host before requesting. The host may contact you to confirm.</p>
+      <label class="check same-box"><input type="checkbox" id="bf-same" name="same" ${S.f["book.same"] === false ? "" : "checked"}><span><b>Same as above</b> · If you're booking for family or a friend, uncheck this and enter the guest's details</span></label>
+      ${S.f["book.same"] === false ? `<div class="stay-who">
+        <label class="f">Guest's name<input type="text" id="bf-sname" name="sname" maxlength="40" value="${fv("book","sname")}"></label>
+        <label class="f">Guest's mobile <span class="opt">(optional · for check-in information)</span><input type="tel" id="bf-sphone" name="sphone" inputmode="tel" value="${fv("book","sphone")}" placeholder="650-000-0000 / 010-0000-0000"></label>
+        <label class="f">Relationship <span class="opt">(optional · e.g. mother, friend)</span><input type="text" id="bf-srel" name="srel" maxlength="20" value="${fv("book","srel")}"></label>
+      </div>` : ""}
+      <label class="f">Guests<select id="bf-guests" name="guests">${Array.from({length:c.maxGuests},(_,i)=>`<option value="${i+1}" ${fv("book","guests")==String(i+1)?"selected":""}>${i+1} ${i?"guests":"guest"}</option>`).join("")}</select></label>
+      <label class="check clean-check"><input type="checkbox" id="bf-cleaning" name="cleaning" ${S.f["book.cleaning"]?"checked":""}><span><b>🧹 Book check-out cleaning</b> (adds a ₩150,000${S.fx?` / about ${fmtUsd(usdOf(15))}`:""} cleaning fee)</span></label>
+      <label class="f">Message <span class="opt">(optional · purpose of visit, expected arrival time, etc.)</span><textarea id="bf-msg" name="message" maxlength="500">${fv("book","message")}</textarea></label>
+      <div class="hp" aria-hidden="true"><label>Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
+      <label class="check"><input type="checkbox" id="bf-rules" name="rules" ${S.f["book.rules"]?"checked":""}><span>I've read the house rules and check-out instructions above, and agree to follow the laundry, cleaning and door-code instructions (required)</span></label>
+      <p class="small muted">Only the host can see your name and contact details.</p>
+      <button class="btn primary block" type="submit" ${S.sending?"disabled":""}>${S.sending ? "Sending…" : pendingIn(S.sel.in,S.sel.out) ? `Join the waitlist for ${n} days` : `Request ${n} days`}</button>
+    </form>
+    <div class="callout warn">Please don't enter ID, bank or payment details here. If needed, the host will contact you separately by KakaoTalk or email.</div>
+  </section>`;
+}
+function cleanNote(){ return T(`🧹 퇴실 청소를 맡기시면 청소비 <b>15만 원</b>이 추가돼요. 신청서에서 체크하지 않으셨더라도, 머무시는 중에 청소를 맡기고 싶어지시면 <b>퇴실 일주일 전까지</b> 청소비를 입금하시고 호스트에게 카톡으로 알려 주세요.`,`🧹 If you book the check-out cleaning, a <b>₩150,000</b>${S.fx?` (about ${fmtUsd(usdOf(15))})`:""} cleaning fee is added. Even if you didn't check it on the form, if you'd like the cleaning during your stay, please pay the fee and let the host know on KakaoTalk or by email <b>at least a week before check-out</b>.`); }
 function ckItem(x){ const [m,...n] = String(x).split(" — "); return `${esc(m)}${n.length?`<small class="ck-note">${esc(n.join(" — "))}</small>`:""}`; }
 function ckMain(x){ return String(x).split(" — ")[0]; }
 function mustRead(){
-  const c = S.content;
-  const pet = c.conditions.find(x => /반려|펫/.test(x.label));
-  const smoke = c.conditions.find(x => /금연|흡연/.test(x.label));
+  const c = C();
+  const pet = c.conditions.find(x => /반려|펫|pet/i.test(x.label));
+  const smoke = c.conditions.find(x => /금연|흡연|smok/i.test(x.label));
   const change = c.process.find(x => x.step === "change");
   return `<div class="must" id="must">
-    <span class="eyebrow">Before you book</span>
-    <h3>이용 안내 및 퇴실 전 지켜주셔야 할 사항</h3>
-    <p class="small">관리업체 없이, 친구 집처럼 함께 쓰는 공간이에요. 아래 안내를 읽어 보시고, <b>준수해야 할 사항에 동의하시면</b> 예약을 진행해 주세요.</p>
-    <b class="small">퇴실 전 지켜주셔야 할 일</b>
+    ${EN() ? "" : `<span class="eyebrow">Before you book</span>`}
+    <h3>${T("이용 안내 및 퇴실 전 지켜주셔야 할 사항","House rules & what to do before you leave")}</h3>
+    <p class="small">${T("관리업체 없이, 친구 집처럼 함께 쓰는 공간이에요. 아래 안내를 읽어 보시고, <b>준수해야 할 사항에 동의하시면</b> 예약을 진행해 주세요.","There's no management company — it's shared like a friend's home. Please read the following, and <b>if you agree to these rules</b>, go ahead and book.")}</p>
+    <b class="small">${T("퇴실 전 지켜주셔야 할 일","Before you check out")}</b>
     <ol class="must-list">${c.checklist.map(x => `<li>${ckItem(x)}</li>`).join("")}</ol>
-    <p class="clean-opt">🧹 퇴실 청소를 맡기시면 청소비 <b>15만 원</b>이 추가돼요. 신청서에서 체크하지 않으셨더라도, 머무시는 중에 청소를 맡기고 싶어지시면 <b>퇴실 일주일 전까지</b> 청소비를 입금하시고 호스트에게 카톡으로 알려 주세요.</p>
-    ${pet || smoke || change ? `<b class="small">함께 지켜주세요</b><ul class="must-list">${smoke?`<li><b>${esc(smoke.value)}</b></li>`:""}${pet?`<li>${esc(pet.value)}</li>`:""}${change?`<li>${esc(change.body)}</li>`:""}</ul>` : ""}
+    <p class="clean-opt">${cleanNote()}</p>
+    ${pet || smoke || change ? `<b class="small">${T("함께 지켜주세요","Also, please")}</b><ul class="must-list">${smoke?`<li><b>${esc(smoke.value)}</b></li>`:""}${pet?`<li>${esc(pet.value)}</li>`:""}${change?`<li>${esc(change.body)}</li>`:""}</ul>` : ""}
   </div>`;
 }
 function isNotified(code){ return (LS.get("stay_notified",[])||[]).includes(code); }
 function markNotified(code){ const l = LS.get("stay_notified",[])||[]; if(!l.includes(code)){ l.unshift(code); LS.set("stay_notified", l.slice(0,20)); } }
 let deferredInstall = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredInstall = e; try{ render(); }catch(_){} });
-window.addEventListener("appinstalled", () => { deferredInstall = null; toast("홈 화면에 설치됐어요"); });
+window.addEventListener("appinstalled", () => { deferredInstall = null; toast(T("홈 화면에 설치됐어요","Installed on your home screen")); });
 function envInfo(){
   const ua = navigator.userAgent || "";
   const standalone = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
@@ -1760,6 +1993,7 @@ function installCard(compact){
   if(e.standalone) return "";
   if(compact && LS.get("stay_install_hide", false)) return "";
   const url = appUrl();
+  if(EN()) return installCardEn(compact, e, url);
   const main = deferredInstall
     ? `<button class="btn primary block" data-a="doInstall">📲 앱으로 설치하기</button><p class="small muted" style="margin:0">누르면 바로 홈 화면에 아이콘이 생겨요.</p>`
     : e.kakao
@@ -1777,7 +2011,26 @@ function installCard(compact){
     ${main ? `<details><summary class="small">자동 설치가 안 되면 · 수동으로 설치하기</summary>${manual}</details>` : `<p class="small" style="margin:0"><b>설치 방법</b></p>${manual}`}
   </section>`;
 }
-function greetText(b){ return `안녕하세요, ${b.name}입니다. 남위례 햇살집 예약 신청했어요! (예약코드 ${b.code})`; }
+function installCardEn(compact, e, url){
+  const main = deferredInstall
+    ? `<button class="btn primary block" data-a="doInstall">📲 Install as an app</button><p class="small muted" style="margin:0">An icon will appear on your home screen right away.</p>`
+    : e.kakao
+      ? `<a class="btn primary block" href="kakaotalk://web/openExternal?url=${encodeURIComponent(url)}">Open in Chrome / Safari</a><p class="small muted" style="margin:0">You can't install from inside KakaoTalk. Open it in Chrome or Safari first, then install from there.</p>`
+      : "";
+  const manual = `<ol class="small install-steps">
+      <li><b>Copy the link</b> → paste it into Chrome (Safari on iPhone). Skip this if you're already there.<div style="margin-top:6px"><button class="btn sm" data-a="copy" data-t="${esc(url)}">Copy link</button></div></li>
+      <li><b>Android:</b> Chrome menu <b>⋮</b> at the top right → <b>Add to Home screen</b> or <b>Install app</b><br><b>iPhone:</b> Safari <b>Share (□↑)</b> → <b>Add to Home Screen</b> → Add</li>
+      <li>Open it from the new <b>Sunlight House</b> icon on your home screen.</li>
+    </ol>`;
+  return `<section class="install-card${compact?" compact":""}">
+    <div class="row"><b class="grow">📲 Save it to your home screen</b>${compact?`<button class="linkish" data-a="hideInstall">Close</button>`:""}</div>
+    <p class="small">So you never lose the link, save it as an icon on your home screen.</p>
+    ${main}
+    ${main ? `<details><summary class="small">If automatic install doesn't work</summary>${manual}</details>` : `<p class="small" style="margin:0"><b>How to install</b></p>${manual}`}
+  </section>`;
+}
+function greetText(b){ if(EN()) return `Hi, this is ${b.name}. I just sent a booking request for Sunlight House (Namwirye)! (Booking code ${b.code})`;
+  return `안녕하세요, ${b.name}입니다. 남위례 햇살집 예약 신청했어요! (예약코드 ${b.code})`; }
 function kakaoSteps(b){
   return `<ol class="kk-steps">
     <li>아래 <b>[1:1 예약 상담방 열기]</b>를 누르면 카톡이 열려요. 노란 <b>[1:1 채팅하기]</b>(또는 참여하기)를 눌러 주세요.<br><span class="muted">오픈채팅이지만 <b>호스트와 나, 두 사람만 보는 1:1 대화방</b>이에요. 다른 사람은 볼 수 없으니 나가지 말고 그대로 두세요.</span></li>
@@ -1787,6 +2040,14 @@ function kakaoSteps(b){
 }
 function notifyButtons(b){
   const ct = S.content.contact, nm = b ? esc(b.name) : "○○○";
+  if(EN()) return `<div class="stack nb">
+    ${ct.kakaoUrl ? `<a class="btn block kk-open" data-a="openKakao" href="${esc(ct.kakaoUrl)}" target="_blank" rel="noopener">💬 Open the 1:1 KakaoTalk chat</a>
+    <p class="small nb-how">When KakaoTalk opens, tap <b>[1:1 Chat]</b><br>and just send "Hi, this is ${nm}".</p>
+    <p class="small nb-lock">🔒 A <b>private chat between you and the host</b>. Payment and check-in details are sent here.</p>` : ""}
+    ${ct.email ? `<a class="btn block" data-a="markNotified" data-code="${esc(b.code)}" href="mailto:${esc(ct.email)}?subject=${encodeURIComponent("Booking request · "+b.code)}&body=${encodeURIComponent(greetText(b))}">✉️ No KakaoTalk? Email the host</a>` : ""}
+    ${smsButtons(b)}
+    <button class="btn ${S.kakaoOpened?"primary":"ghost"} block" data-a="markNotified" data-code="${esc(b.code)}">✓ I've said hello</button>
+  </div>`;
   return `<div class="stack nb">
     ${ct.kakaoUrl ? `<a class="btn block kk-open" data-a="openKakao" href="${esc(ct.kakaoUrl)}" target="_blank" rel="noopener">💬 카톡 1:1 상담방 열기</a>
     <p class="small nb-how">카톡이 열리면 <b>[1:1 채팅하기]</b>를 누르고<br>"안녕하세요, ${nm}입니다" 한 마디만 보내 주세요.</p>
@@ -1799,8 +2060,8 @@ function viewNotifyModal(){
   const b = S.submitted;
   return `<div class="overlay"><div class="dialog notify-modal" role="dialog" aria-modal="true">
     <div class="nm-icon ok">✓</div>
-    <h3>신청 완료! 마지막 한 단계</h3>
-    <p class="small">아래 버튼으로 호스트와 연결해 주세요.</p>
+    <h3>${T("신청 완료! 마지막 한 단계","Request sent! One last step")}</h3>
+    <p class="small">${T("아래 버튼으로 호스트와 연결해 주세요.","Use a button below to get in touch with the host.")}</p>
     ${notifyButtons(b)}
   </div></div>`;
 }
@@ -1811,16 +2072,17 @@ function guestRegion(){
 }
 function smsButtons(b){
   const ct = S.content.contact, opts = [];
-  if(ct.phone) opts.push({cc:"KR", label:"🇰🇷 한국 번호로 문자 알리기", ph:ct.phone});
-  if(ct.phoneUs) opts.push({cc:"US", label:"🇺🇸 미국 번호로 문자 알리기", ph:ct.phoneUs});
+  if(ct.phone) opts.push({cc:"KR", ph:ct.phone});
+  if(ct.phoneUs) opts.push({cc:"US", ph:ct.phoneUs});
   if(!opts.length) return "";
   const r = guestRegion();
   let main = opts.find(o => o.cc === r) || (opts.length === 1 ? opts[0] : null);
   if(!main) main = opts.find(o => o.cc === "US") || opts[0];   // 지역을 모르면 미국 번호(연락이 더 많은 쪽)
   const other = opts.find(o => o !== main);
   const text = greetText(b);
-  return `<a class="btn ${ct.kakaoUrl?"":"primary "}block" data-a="markNotified" data-code="${esc(b.code)}" href="${smsHref(intlPhone(main.ph,main.cc), text)}">문자로 인사하기</a>
-    ${other ? `<p class="small muted">${main.cc==="KR"?"한국":"미국"}에 계신 것 같아 ${main.cc==="KR"?"한국":"미국"} 번호로 연결해요. <a data-a="markNotified" data-code="${esc(b.code)}" href="${smsHref(intlPhone(other.ph,other.cc), text)}">${other.cc==="KR"?"한국":"미국"} 번호로 보내기</a></p>` : ""}`;
+  const KN = cc => EN() ? (cc==="KR"?"Korean":"US") : (cc==="KR"?"한국":"미국");
+  return `<a class="btn ${ct.kakaoUrl?"":"primary "}block" data-a="markNotified" data-code="${esc(b.code)}" href="${smsHref(intlPhone(main.ph,main.cc), text)}">${T("문자로 인사하기","Say hello by text")}</a>
+    ${other ? `<p class="small muted">${EN() ? `Connecting to the ${KN(main.cc)} number. <a data-a="markNotified" data-code="${esc(b.code)}" href="${smsHref(intlPhone(other.ph,other.cc), text)}">Use the ${KN(other.cc)} number instead</a>` : `${KN(main.cc)}에 계신 것 같아 ${KN(main.cc)} 번호로 연결해요. <a data-a="markNotified" data-code="${esc(b.code)}" href="${smsHref(intlPhone(other.ph,other.cc), text)}">${KN(other.cc)} 번호로 보내기</a>`}</p>` : ""}`;
 }
 function guestPhoneIntl(ph){   // 손님 번호 → 국제 형식. 이상한 번호면 null
   const raw = String(ph||"").trim(), d = raw.replace(/\D/g,"");
@@ -1843,9 +2105,10 @@ function hostContactBlock(){
   const ct = S.content.contact;
   if(!ct.kakaoUrl && !ct.kakaoId && !ct.email) return "";
   return `<div class="stack small">
-    ${ct.kakaoUrl ? `<a class="btn block" href="${esc(ct.kakaoUrl)}" target="_blank" rel="noopener">카카오톡으로 호스트에게 연락</a>` : ""}
-    ${ct.kakaoId ? `<div class="row"><span class="muted">카카오톡 ID</span><b class="grow">${esc(ct.kakaoId)}</b><button class="btn sm" data-a="copy" data-t="${esc(ct.kakaoId)}">복사</button></div>` : ""}
-    ${ct.email ? `<div class="row"><span class="muted">이메일</span><b class="grow" style="word-break:break-all">${esc(ct.email)}</b><button class="btn sm" data-a="copy" data-t="${esc(ct.email)}">복사</button></div>` : ""}
+    ${ct.kakaoUrl ? `<a class="btn block" href="${esc(ct.kakaoUrl)}" target="_blank" rel="noopener">${T("카카오톡으로 호스트에게 연락","Message the host on KakaoTalk")}</a>` : ""}
+    ${ct.email && EN() ? `<a class="btn block" href="mailto:${esc(ct.email)}">✉️ Email the host</a>` : ""}
+    ${ct.kakaoId ? `<div class="row"><span class="muted">${T("카카오톡 ID","KakaoTalk ID")}</span><b class="grow">${esc(ct.kakaoId)}</b><button class="btn sm" data-a="copy" data-t="${esc(ct.kakaoId)}">${T("복사","Copy")}</button></div>` : ""}
+    ${ct.email ? `<div class="row"><span class="muted">${T("이메일","Email")}</span><b class="grow" style="word-break:break-all">${esc(ct.email)}</b><button class="btn sm" data-a="copy" data-t="${esc(ct.email)}">${T("복사","Copy")}</button></div>` : ""}
   </div>`;
 }
 function hostGcalUrl(b){
@@ -1857,12 +2120,37 @@ function hostGcalUrl(b){
 }
 function gcalUrl(b){
   const c = S.content;
-  const p = new URLSearchParams({action:"TEMPLATE", text:`${c.name} 숙박`, dates:`${b.check_in.replace(/-/g,"")}/${b.check_out.replace(/-/g,"")}`,
-    details:`예약코드 ${b.code}\n${appUrl()}`, location:"남위례역"});
+  const p = new URLSearchParams({action:"TEMPLATE", text:T(`${c.name} 숙박`,`Stay at Sunlight House`), dates:`${b.check_in.replace(/-/g,"")}/${b.check_out.replace(/-/g,"")}`,
+    details:`${T("예약코드","Booking code")} ${b.code}\n${appUrl()}`, location:T("남위례역","Namwirye Station, Seongnam")});
   return "https://calendar.google.com/calendar/render?"+p.toString();
 }
 function viewSubmitted(){
   const b = S.submitted, n = diffDays(b.check_in,b.check_out);
+  if(EN()) return `<div class="sections"><section class="card">
+    ${isNotified(b.code) ? `<span class="pill pending">${b.queue>1?`#${b.queue} in line`:"Pending"}</span>
+    <h2>${b.queue>1?"You're on the waitlist":"Request received"}</h2>` : `<span class="pill warnpill">Say hello to the host</span>
+    <h2>Request received</h2>`}
+    ${b.queue>1?`<p class="small">${b.queue-1} ${b.queue>2?"people":"person"} requested before you. If they cancel, you're next.</p>`:""}
+    <p>${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} · ${n} days</p>
+    <p class="small muted">Please save your booking code. We'll also remember it on this device.</p>
+    <div class="code-big">${esc(b.code)}</div>
+    <button class="btn" data-a="copy" data-t="${esc(b.code)}">Copy booking code</button>
+  </section>
+  ${isNotified(b.code) ? `<section class="notify-done"><b>✓ You're connected with the host</b><p class="small">The host will send the amount and payment details there. Feel free to ask any questions in the same chat or email.</p><details><summary class="small">Open the chat again</summary>${notifyButtons(b)}</details></section>`
+    : `<section class="notify-step"><b>💬 One last step · get in touch with the host</b>${notifyButtons(b)}</section>`}
+  <section><h3>What's next</h3>
+    <ol class="steps">
+      <li><span>In order of request, the host sends the amount and payment details. <b>Your booking is confirmed once payment is received.</b></span></li>
+      <li><span>Once confirmed, your status under <b>My booking</b> changes to 'Confirmed'.</span></li>
+      <li><span>The day before check-in, we'll send you the door code. You can check progress anytime under <b>My booking</b>.</span></li>
+    </ol>
+  </section>
+  <section class="stack">
+    <a class="btn block" href="${gcalUrl(b)}" target="_blank" rel="noopener">Add to Google Calendar</a>
+    <button class="btn block" data-a="ics" data-code="${esc(b.code)}" data-in="${b.check_in}" data-out="${b.check_out}">Add to phone calendar (with reminder)</button>
+    <button class="btn ghost block" data-a="newBooking">Request other dates</button>
+  </section>
+  ${installCard(false)}</div>`;
   return `<div class="sections"><section class="card">
     ${isNotified(b.code) ? `<span class="pill pending">${b.queue>1?`대기 ${b.queue}순위`:"확인 대기"}</span>
     <h2>${b.queue>1?"대기 신청이 접수됐어요":"신청이 접수됐어요"}</h2>` : `<span class="pill warnpill">카톡 인사 남음</span>
@@ -1892,61 +2180,77 @@ function viewSubmitted(){
 
 /* ---------- guest: guide ---------- */
 function viewGuide(){
-  const c = S.content, q = encodeURIComponent(mapQuery().trim());
+  const c = C(), q = encodeURIComponent(mapQuery().trim());
   const lk = S.linked, checks = lk ? (lk.checks || {}) : S.checks;
   const done = c.checklist.filter((_,i)=> checks[i]).length;
   return `<div class="sections">
-    <section class="panel">${sh("My booking","내 예약 상황 확인")}
-      <p class="small">예약을 신청하신 뒤에는 <b>내 예약</b>에서 대기·확정 여부와 입금·입실 안내처럼 앞으로 진행되는 일을 확인할 수 있어요.</p>
-      <button class="btn block" data-a="go" data-v="my">내 예약 열기</button>
+    <section class="panel">${sh("My booking",T("내 예약 상황 확인","Check your booking"))}
+      <p class="small">${T("예약을 신청하신 뒤에는 <b>내 예약</b>에서 대기·확정 여부와 입금·입실 안내처럼 앞으로 진행되는 일을 확인할 수 있어요.","After you request, <b>My booking</b> shows whether you're pending or confirmed, plus what's coming next, like payment and check-in.")}</p>
+      <button class="btn block" data-a="go" data-v="my">${T("내 예약 열기","Open My booking")}</button>
     </section>
-    <section class="panel">${sh("Room guide","객실 이용 가이드")}
+    <section class="panel">${sh("Room guide",T("객실 이용 가이드","Room guide"))}
       <ul class="pay-list guide-list">
-        <li><b>비밀번호</b><span>출입문 비밀번호는 <b>입실 전날 카톡으로</b> 보내드려요.</span></li>
+        ${EN() ? `<li><b>Door code</b><span>We'll send the door code <b>the day before check-in</b> by KakaoTalk or email.</span></li>
+        <li><b>House guide</b><span>A <b>17-page house guide</b> is waiting on the kitchen counter. Everything you need, including how to change the door code, is in one place, so settling in should be easy.</span></li>
+        <li><b>Questions</b><span>Ask the host anytime in the <b>1:1 KakaoTalk chat</b> or by email.</span></li>` : `<li><b>비밀번호</b><span>출입문 비밀번호는 <b>입실 전날 카톡으로</b> 보내드려요.</span></li>
         <li><b>이용 안내문</b><span>주방 카운터 위에 <b>17쪽짜리 집 안 이용 안내문</b>이 준비되어 있어요. 비밀번호 바꾸는 법을 비롯해 필요한 정보를 한곳에 정리해 두었으니, 보시면서 편하게 지내실 수 있을 거예요.</span></li>
-        <li><b>문의</b><span>궁금한 점은 언제든 카톡 <b>1:1 예약 상담방</b>으로 호스트에게 물어봐 주세요.</span></li>
+        <li><b>문의</b><span>궁금한 점은 언제든 카톡 <b>1:1 예약 상담방</b>으로 호스트에게 물어봐 주세요.</span></li>`}
       </ul>
     </section>
-    <section class="panel park-sum">${sh("Parking","주차 안내")}
+    <section class="panel park-sum">${sh("Parking",T("주차 안내","Parking"))}
       <ul class="small">
-        <li><b>머무시는 분에 한해 차량 1대 무료 주차</b>를 지원해 드려요.</li>
-        <li>관리실에 등록해야 해서 <b>미리 말씀해 주세요.</b></li>
+        ${EN() ? `<li><b>One free parking spot for the staying guest's car.</b></li>
+        <li>It must be registered with the management office, so <b>please let us know in advance.</b></li>` : `<li><b>머무시는 분에 한해 차량 1대 무료 주차</b>를 지원해 드려요.</li>
+        <li>관리실에 등록해야 해서 <b>미리 말씀해 주세요.</b></li>`}
       </ul>
-      <button class="air-link" data-a="transOpen" data-k="parking">주차 자세히 보기 ›</button>
+      <button class="air-link" data-a="transOpen" data-k="parking">${T("주차 자세히 보기 ›","Parking details ›")}</button>
     </section>
     <section>
-      <div class="head-row">${sh("Before you leave","퇴실 체크 사항")}<span class="ck-count ${done===c.checklist.length && c.checklist.length ? "all" : ""}">${done===c.checklist.length && c.checklist.length ? "✓ 모두 확인" : `확인 ${done}/${c.checklist.length}`}</span></div>
+      <div class="head-row">${sh("Before you leave",T("퇴실 체크 사항","Check-out checklist"))}<span class="ck-count ${done===c.checklist.length && c.checklist.length ? "all" : ""}">${done===c.checklist.length && c.checklist.length ? T("✓ 모두 확인","✓ All done") : `${T("확인","Done")} ${done}/${c.checklist.length}`}</span></div>
       <p class="small muted">${nl(c.stayIntro)}</p>
-      ${lk ? `<div class="linked">${icon("confirm")}<span>${esc(lk.name)}님 예약(${fmtD(lk.check_in)} → ${fmtD(lastDay(lk.check_out))})과 연결됐어요. 체크하면 호스트에게도 바로 전달돼요.</span></div>` : ""}
-      ${lk ? "" : `<div class="callout small ck-link"><b>퇴실 체크 시작하기</b><br>예약코드와 휴대폰 번호 뒤 4자리를 넣고 확인하시면 체크 항목들이 호스트에게 전달돼요.
+      ${lk ? `<div class="linked">${icon("confirm")}<span>${T(`${esc(lk.name)}님 예약(${fmtD(lk.check_in)} → ${fmtD(lastDay(lk.check_out))})과 연결됐어요. 체크하면 호스트에게도 바로 전달돼요.`,`Linked to ${esc(lk.name)}'s booking (${fmtD(lk.check_in)} → ${fmtD(lastDay(lk.check_out))}). Your checks are sent to the host right away.`)}</span></div>` : ""}
+      ${lk ? "" : `<div class="callout small ck-link"><b>${T("퇴실 체크 시작하기","Start your check-out checklist")}</b><br>${T("예약코드와 휴대폰 번호 뒤 4자리를 넣고 확인하시면 체크 항목들이 호스트에게 전달돼요.","Enter your booking code and the last 4 digits of your phone, and your checks will be sent to the host.")}
         <form class="ck-link-form" data-form="cklink">
-          <label class="f">예약코드<input type="text" id="ck-code" name="code" autocapitalize="characters" autocomplete="off" placeholder="예: ABCD2345"></label>
-          <label class="f">휴대폰 뒤 4자리<input type="tel" id="ck-last4" name="last4" inputmode="numeric" maxlength="4" autocomplete="off"></label>
-          <button class="btn dark block" type="submit" ${S.ckLinking?"disabled":""}>${S.ckLinking?"확인 중…":"확인하기"}</button>
+          <label class="f">${T("예약코드","Booking code")}<input type="text" id="ck-code" name="code" autocapitalize="characters" autocomplete="off" placeholder="${T("예: ABCD2345","e.g. ABCD2345")}"></label>
+          <label class="f">${T("휴대폰 뒤 4자리","Last 4 digits")}<input type="tel" id="ck-last4" name="last4" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+          <button class="btn dark block" type="submit" ${S.ckLinking?"disabled":""}>${S.ckLinking?T("확인 중…","Checking…"):T("확인하기","Confirm")}</button>
         </form>
-        <p class="small muted" style="margin:6px 0 0">예약코드는 신청 완료 화면과 카톡 안내에 있어요.</p></div>`}
+        <p class="small muted" style="margin:6px 0 0">${T("예약코드는 신청 완료 화면과 카톡 안내에 있어요.","Your booking code is on the request confirmation screen and in the host's messages.")}</p></div>`}
       <div class="checklist">${c.checklist.map((x,i)=> `<label><input type="checkbox" id="ck-${i}" data-check="${i}" ${checks[i]?"checked":""}><span>${ckItem(x)}</span></label>`).join("")}</div>
-      <p class="clean-opt">🧹 퇴실 청소를 맡기시면 청소비 <b>15만 원</b>이 추가돼요. 신청서에서 체크하지 않으셨더라도, 머무시는 중에 청소를 맡기고 싶어지시면 <b>퇴실 일주일 전까지</b> 청소비를 입금하시고 호스트에게 카톡으로 알려 주세요.</p>
-      <p class="small muted clean-sub">실제 업체 청소비는 22만 원인데, 호스트가 7만 원을 함께 부담해요.</p>
+      <p class="clean-opt">${cleanNote()}</p>
+      <p class="small muted clean-sub">${T("실제 업체 청소비는 22만 원인데, 호스트가 7만 원을 함께 부담해요.","The cleaning company actually charges ₩220,000 — the host covers ₩70,000 of it.")}</p>
     </section>
-    <section class="panel">${sh("Getting around","위치와 교통")}
+    <section class="panel">${sh("Getting around",T("위치와 교통","Location & getting around"))}
       <div class="loc-block">
       ${(()=>{ const a = locAddr(); return a ? `<h4 class="sub-h">${esc(a.label)}</h4><p class="loc-addr">${esc(a.value)}</p>` : ""; })()}
-      <div class="row map-btns"><a class="btn sm" href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">${icon("map")}네이버 지도</a><a class="btn sm" href="https://map.kakao.com/?q=${q}" target="_blank" rel="noopener">${icon("map")}카카오맵</a><a class="btn sm" href="https://www.google.com/maps/search/?api=1&query=${q}" target="_blank" rel="noopener">${icon("map")}구글 지도</a></div>
-      <a class="btn sm srt-route" href="https://map.kakao.com/?sName=${q}&eName=${encodeURIComponent("수서역")}" target="_blank" rel="noopener">${icon("map")}SRT 수서역까지 길찾기 (카카오맵)</a>
+      <div class="row map-btns"><a class="btn sm" href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">${icon("map")}${T("네이버 지도","Naver Map")}</a><a class="btn sm" href="https://map.kakao.com/?q=${q}" target="_blank" rel="noopener">${icon("map")}${T("카카오맵","KakaoMap")}</a><a class="btn sm" href="https://www.google.com/maps/search/?api=1&query=${q}" target="_blank" rel="noopener">${icon("map")}${T("구글 지도","Google Maps")}</a></div>
+      <a class="btn sm srt-route" href="https://map.kakao.com/?sName=${q}&eName=${encodeURIComponent("수서역")}" target="_blank" rel="noopener">${icon("map")}${T("SRT 수서역까지 길찾기 (카카오맵)","Directions to SRT Suseo (KakaoMap)")}</a>
       </div>
       <div class="loc-block">
-      <h4 class="sub-h">교통 안내</h4>
-      ${kv((c.location||[]).filter(r => r && r !== locAddr() && /지하철|SRT/.test(r.label||"")))}
-      <p class="small">SRT로 부산까지 약 2시간 반, 전국 어디로든 편하게 다녀오실 수 있어요.</p>
+      <h4 class="sub-h">${T("교통 안내","Getting around")}</h4>
+      ${kv((c.location||[]).filter(r => r && r !== locAddr() && /지하철|SRT|subway/i.test(r.label||"")))}
+      <p class="small">${T("SRT로 부산까지 약 2시간 반, 전국 어디로든 편하게 다녀오실 수 있어요.","By SRT, Busan is about 2.5 hours away — easy trips anywhere in the country.")}</p>
       </div>
       <div class="loc-block">
-      <h4 class="sub-h">추가 교통 정보</h4>
-      <div class="trans-nav" style="position:static;background:none;margin:0;padding:4px 0;border:0">${Object.entries(TRANS_TABS).map(([k,t])=> `<button data-a="transOpen" data-k="${k}">${t.label}</button>`).join("")}</div>
+      <h4 class="sub-h">${T("추가 교통 정보","More transport info")}</h4>
+      <div class="trans-nav" style="position:static;background:none;margin:0;padding:4px 0;border:0">${Object.entries(transTabs()).map(([k,t])=> `<button data-a="transOpen" data-k="${k}">${t.label}</button>`).join("")}</div>
       </div>
     </section>
-    ${c.guideItems.length ? `<section>${sh("Good to know","집 근처에서 알아두면 좋은 정보")}${c.guideItems.map(g=> `<div class="stack" style="gap:2px"><h3>${esc(g.title)}</h3>${giBody(g.body)}</div>`).join("")}</section>` : ""}
-    <section class="panel">${sh("Neighborhood map","동네 지도")}
+    ${c.guideItems.length ? `<section>${sh("Good to know",T("집 근처에서 알아두면 좋은 정보","Good to know nearby"))}${c.guideItems.map(g=> `<div class="stack" style="gap:2px"><h3>${esc(g.title)}</h3>${giBody(g.body)}</div>`).join("")}</section>` : ""}
+    ${EN() ? `<section class="panel">${sh("Neighborhood map","Neighborhood map")}
+      <button class="map-thumb" data-a="mapOpen" aria-label="Enlarge neighborhood map"><img src="${MAP_IMG}" alt="Neighborhood map" loading="lazy"><span>Tap to enlarge</span></button>
+      <ul class="map-legend">
+        <li><i style="background:#F0A030"></i><span><b>Orange</b> restaurant alley</span></li>
+        <li><i style="background:#3BB53B"></i><span><b>Green</b> markets for groceries</span></li>
+        <li><i style="background:#2F7FD8"></i><span><b>Blue</b> café street</span></li>
+        <li><i style="background:#D93030"></i><span><b>Red</b> pottery studio</span></li>
+        <li><i style="background:repeating-linear-gradient(90deg,#E53935 0 5px,transparent 5px 8px);border-radius:2px;height:4px;align-self:center"></i><span><b>Red dotted line</b> about a 20–30 min walk from home to Wirye Central Plaza</span></li>
+        <li><i style="background:#9B3FD6"></i><span><b>Purple</b> parks · the purple arrow points toward Namhansanseong</span></li>
+      </ul>
+      <h3 style="margin:14px 0 4px;font-size:1rem">Walking to the Tancheon trail</h3><div class="small map-walk"><p>The Tancheon stream is about a 15-minute easy walk from home. Beautiful, well-kept trails run in both directions along it.</p>
+        <ul><li><b>To the right</b> a café street, continuing to the park marked in purple.</li><li><b>To the left</b> a neatly kept walking path.</li></ul>
+        <p>Walking the trail end to end at an easy pace takes about 25–30 minutes one way — a nice bit of exercise.</p></div>
+      <p class="small muted">Home is at the bottom of the map: 'Wirye EL FORT Halla Vivaldi', right next to Namwirye Station.</p>` : `<section class="panel">${sh("Neighborhood map","동네 지도")}
       <button class="map-thumb" data-a="mapOpen" aria-label="동네 지도 크게 보기"><img src="${MAP_IMG}" alt="집 주변 동네 지도" loading="lazy"><span>눌러서 크게 보기</span></button>
       <ul class="map-legend">
         <li><i style="background:#F0A030"></i><span><b>주황색</b> 맛집이 모여 있는 먹거리 골목</span></li>
@@ -1960,6 +2264,7 @@ function viewGuide(){
         <ul><li><b>오른쪽 산책길</b> 카페거리가 있고, 보라색으로 표시한 공원까지 이어져요.</li><li><b>왼쪽 산책길</b> 예쁘게 정돈된 산책길이 이어져요.</li></ul>
         <p>산책길을 끝에서 끝까지 천천히 걸으면 편도 25~30분 정도라, 한 번 다녀오면 운동도 되고 좋아요.</p></div>
       <p class="small muted">집은 지도 아래쪽, 남위례역 바로 옆 '위례엘포트한라비발디'예요.</p>
+`}
     </section>
   </div>`;
 }
@@ -1978,9 +2283,14 @@ const PHOTO_GROUPS = [
     ["out-01-building","남위례역에서 보이는 엘포트 한라 비발디 건물"],["out-02-station-exit","엘포트 한라 비발디 바로 앞 남위례역 3번 출구"],
     ["out-03-walkway","역과 이어진 지붕 있는 보행로"],["out-04-escalator","지하 1층으로 이어지는 에스컬레이터"]]}
 ];
+const PHOTO_EN = {in:["Inside",["Kitchen","Living room from the entrance","Living room · kitchen","Kitchen · large storage","Bedroom · dressing room door","Bedroom · large window","Dressing room · clothes styler","Hallway with washing machine","Bathroom","Bathroom · bathtub","Entrance · shoe cabinet"]],
+  view:["View",["Autumn · mountains and a yellow flower park","Winter · snow-covered mountains and park","Winter · mountains and road from the window"]],
+  walk:["Tancheon walking trail",["Trail with a mountain view","Autumn path and wooden bridge","Stream at sunset","Clear running stream","Tancheon from the bridge","Tancheon and nearby buildings"],"The Tancheon trail is about a 15-minute easy walk from home. It's very well kept and lovely for a stroll."],
+  out:["EL FORT Halla Vivaldi · station",["EL FORT Halla Vivaldi seen from Namwirye Station","Namwirye Station Exit 3, right in front of the building","Covered walkway connected to the station","Escalator down to B1"]]};
 function photoGroups(){
-  const extra = (S.content && S.content.photos || []).map(p => ({url:p.url, caption:p.caption||""}));
-  return PHOTO_GROUPS.map(g => ({...g, items: g.photos.map(([f,cap]) => ({url:"photos/"+f+".webp", thumb:"photos/thumb/"+f+".webp", caption:cap})).concat(g.key === "in" ? extra : [])}));
+  const extra = (S.content && S.content.photos || []).map(p => ({url:p.url, caption:EN() ? "" : (p.caption||"")}));
+  return PHOTO_GROUPS.map(g => { const e = EN() && PHOTO_EN[g.key];
+    return {...g, title: e ? e[0] : g.title, desc: e ? (e[2]||"") : g.desc, items: g.photos.map(([f,cap],k) => ({url:"photos/"+f+".webp", thumb:"photos/thumb/"+f+".webp", caption: e ? (e[1][k]||"") : cap})).concat(g.key === "in" ? extra : [])}; });
 }
 function allPhotos(){ return photoGroups().flatMap(g => g.items); }
 function giBody(body){
@@ -1996,28 +2306,64 @@ function giBody(body){
   });
   flushR(); flushP(); return out;
 }
-function locAddr(){ return (S.content.location||[]).find(x => x && /햇살집 위치|건물명/.test(x.label||"")); }
-function mapQuery(){ const b = locAddr(), v = (b && b.value) || ""; const m = v.match(/^(.*?로\s*\d+)/); return m ? m[1] : v + " 남위례"; }
+function locAddr(){ return (C().location||[]).find(x => x && /햇살집 위치|건물명|address|location/i.test(x.label||"")); }
+function mapQuery(){ const b = (S.content.location||[]).find(x => x && /햇살집 위치|건물명/.test(x.label||"")), v = (b && b.value) || ""; const m = v.match(/^(.*?로\s*\d+)/); return m ? m[1] : v + " 남위례"; }
 function viewInfo(){
-  const c = S.content, q = encodeURIComponent(mapQuery().trim());
+  const c = C(), q = encodeURIComponent(mapQuery().trim());
   const notices = c.notices.slice().sort((a,b)=> (b.pinned?1:0)-(a.pinned?1:0) || (b.date||"").localeCompare(a.date||""));
   return `<div class="sections">
-    <section>${sh("Notice","공지사항")}${notices.length ? notices.map(n=> `<div class="notice"><div class="row"><b class="grow">${esc(n.title)}</b><span class="small muted">${n.date?esc(n.date.replace(/-/g,".")):""}</span></div><p class="small">${nl(n.body)}</p></div>`).join("") : `<p class="muted small">아직 공지가 없어요.</p>`}</section>
-    <section>${sh("Contact","호스트 연락처")}${hostContactBlock() || `<p class="small muted">예약 후 카톡으로 연락드려요.</p>`}</section>
+    <section>${sh("Notice",T("공지사항","Notices"))}${notices.length ? notices.map(n=> `<div class="notice"><div class="row"><b class="grow">${esc(n.title)}</b><span class="small muted">${n.date?esc(n.date.replace(/-/g,".")):""}</span></div><p class="small">${nl(n.body)}</p></div>`).join("") : `<p class="muted small">${T("아직 공지가 없어요.","No notices yet.")}</p>`}</section>
+    <section>${sh("Contact",T("호스트 연락처","Contact the host"))}${hostContactBlock() || `<p class="small muted">${T("예약 후 카톡으로 연락드려요.","We'll contact you after you book.")}</p>`}</section>
     ${installCard(false)}
   </div>`;
 }
 
 /* ---------- guest: my booking ---------- */
 const ST_LABEL = {pending:"확인 대기", confirmed:"확정", declined:"거절됨", cancelled:"취소됨", blocked:"호스트 사용"};
+const ST_LABEL_EN = {pending:"Pending", confirmed:"Confirmed", declined:"Closed", cancelled:"Cancelled", blocked:"Host use"};
+function stLabel(k){ return (EN() ? ST_LABEL_EN : ST_LABEL)[k] || ""; }
 function viewMy(){
   const m = S.my, r = m.result;
-  if(r) return `<div class="sections">${myResult(r)}<button class="btn ghost block" data-a="myReset">다른 예약 찾기</button></div>`;
+  if(r) return `<div class="sections">${myResult(r)}<button class="btn ghost block" data-a="myReset">${T("다른 예약 찾기","Find another booking")}</button></div>`;
   const saved = LS.get("stay_my", []);
   if(saved.length && !m.listChecked){ m.listChecked = true; setTimeout(refreshSaved, 0); }
   const isOff = x => ["cancelled","declined"].includes(x.status);
   const byIn = (a,b) => (a.check_in||"~") < (b.check_in||"~") ? -1 : 1;
   const savedOn = saved.filter(x => !isOff(x)).sort(byIn), savedOff = saved.filter(isOff).sort(byIn);
+  if(EN()) return `<div class="sections">
+    <section>
+      ${sh("My stay","My booking")}
+      <p class="small muted">Progress, days left and your door code, all in one place.</p>
+    </section>
+    ${savedOn.length ? `<section>
+      <h3>Requested on this phone</h3>
+      <div class="saved-list">${savedOn.map(savedItem).join("")}</div>
+    </section>` : ""}
+    ${savedOff.length ? `<section>
+      <h3>Cancelled or closed</h3>
+      <div class="saved-list">${savedOff.map(savedItem).join("")}</div>
+    </section>` : ""}
+    <section class="card">
+      <h3>${saved.length ? "Find another booking" : "Find by booking code"}</h3>
+      <p class="small muted">The 8-character code shown when you finish your request. It's also in the host's confirmation message.</p>
+      <form class="stack" data-form="lookup">
+        <label class="f">Booking code<input type="text" id="my-code" name="code" value="${esc(m.code)}" autocapitalize="characters" autocomplete="off" placeholder="e.g. ABCD2345"></label>
+        <label class="f">Last 4 digits of the phone number you used<input type="tel" id="my-last4" name="last4" value="${esc(m.last4)}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+        <button class="btn dark block" type="submit" ${m.loading?"disabled":""}>${m.loading?"Searching…":"View my booking"}</button>
+      </form>
+      ${LIVE ? "" : `<p class="small muted">Demo: code DEMO2026 · last 4 digits 1234</p>`}
+      ${m.notFound ? `<div class="callout warn">No matching booking. Please check the code and number.</div>` : ""}
+    </section>
+    <section>
+      <h3>How booking works</h3>
+      <ol class="steps">
+        <li><span><b>Request</b> · Choose your dates and you'll get a booking code</span></li>
+        <li><span><b>Confirm</b> · We'll send payment details, and your booking is confirmed once payment is received</span></li>
+        <li><span><b>Check-in</b> · We'll send the door code the day before check-in</span></li>
+        <li><span><b>Check-out</b> · Tick off the check-out checklist in 'Guide', and tell us your door code or reset it to the original before you leave</span></li>
+      </ol>
+    </section>
+  </div>`;
   return `<div class="sections">
     <section>
       ${sh("My stay","내 예약")}
@@ -2054,7 +2400,7 @@ function viewMy(){
   </div>`;
 }
 const MON_EN = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
-function bigDate(s){ const d = new Date(s+"T00:00:00Z"); return `<b><span class="mon">${MON_EN[d.getUTCMonth()]}</span> ${d.getUTCDate()}</b><span class="lbl">${WD[d.getUTCDay()]}요일 · ${d.getUTCFullYear()}</span>`; }
+function bigDate(s){ const d = new Date(s+"T00:00:00Z"); return `<b><span class="mon">${MON_EN[d.getUTCMonth()]}</span> ${d.getUTCDate()}</b><span class="lbl">${EN() ? ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][d.getUTCDay()] : WD[d.getUTCDay()]+"요일"} · ${d.getUTCFullYear()}</span>`; }
 function myResult(r){
   const n = diffDays(r.check_in,r.check_out), t = todayStr(), reveal = addDays(r.check_in,-1);
   const canCancel = ["pending","confirmed"].includes(r.status) && r.check_in > t;
@@ -2068,49 +2414,49 @@ function myResult(r){
     else done = 3;
   }
   const held = r.status === "pending" && r.ahead_confirmed;
-  const steps = ["신청","확정","입실","퇴실"];
+  const steps = EN() ? ["Request","Confirm","Check-in","Check-out"] : ["신청","확정","입실","퇴실"];
   const progress = active && !held ? `<ol class="progress">${steps.map((x,i)=> `<li class="${i<=done?"done":i===now?"now":""}">${x}</li>`).join("")}</ol>` : "";
   let dday = "";
-  if(active && t < r.check_in) dday = `체크인까지 D-${diffDays(t,r.check_in)}`;
-  else if(r.status === "confirmed" && t <= lastDay(r.check_out)) dday = t === lastDay(r.check_out) ? "오늘 체크아웃이에요" : `머무는 중 · 체크아웃까지 D-${diffDays(t,lastDay(r.check_out))}`;
+  if(active && t < r.check_in) dday = T(`체크인까지 D-${diffDays(t,r.check_in)}`,`${diffDays(t,r.check_in)} day${diffDays(t,r.check_in)>1?"s":""} until check-in`);
+  else if(r.status === "confirmed" && t <= lastDay(r.check_out)) dday = t === lastDay(r.check_out) ? T("오늘 체크아웃이에요","Check-out is today") : T(`머무는 중 · 체크아웃까지 D-${diffDays(t,lastDay(r.check_out))}`,`Staying · ${diffDays(t,lastDay(r.check_out))} day${diffDays(t,lastDay(r.check_out))>1?"s":""} until check-out`);
   let next = "", extra = "";
   if(r.status === "pending" && !r.ahead_confirmed) next = (r.queue||1) > 1
-    ? `<b>대기 ${r.queue}순위</b>예요. 먼저 신청하신 분이 ${r.queue-1}명 있어요. 앞 분의 예약이 취소되면 다음 순서로 이용하실 수 있어요.`
-    : "<b>1순위</b>예요. 호스트가 카톡으로 금액과 입금 계좌를 안내드려요. 입금이 확인되면 예약이 확정돼요.";
+    ? T(`<b>대기 ${r.queue}순위</b>예요. 먼저 신청하신 분이 ${r.queue-1}명 있어요. 앞 분의 예약이 취소되면 다음 순서로 이용하실 수 있어요.`,`You're <b>#${r.queue} in line</b>. ${r.queue-1} ${r.queue>2?"people":"person"} requested before you. If they cancel, you're next.`)
+    : T("<b>1순위</b>예요. 호스트가 카톡으로 금액과 입금 계좌를 안내드려요. 입금이 확인되면 예약이 확정돼요.","You're <b>first in line</b>. The host will send the amount and payment details. Your booking is confirmed once payment is received.");
   if(held){
     next = r.wait_choice === "wait"
-      ? "<b>계속 기다리는 중</b>이에요. 앞 예약이 취소되면 다음 순서로 이용하실 수 있고, 호스트가 카톡으로 알려 드려요."
-      : "<b>앞 순위 신청이 확정됐어요.</b> 그분이 취소하면 이 날짜를 쓰실 수 있어요. 계속 기다리실지, 다른 날짜로 바꾸실지 골라 주세요.";
-    extra = `<div class="cal-row">${r.wait_choice === "wait" ? "" : `<button class="btn sm primary" data-a="chooseWait">계속 기다리기</button>`}<button class="btn sm" data-a="rebook" ${r.wait_choice === "wait" ? 'style="grid-column:1/-1"' : ""}>취소하고 다른 날짜 신청하기</button></div>`;
+      ? T("<b>계속 기다리는 중</b>이에요. 앞 예약이 취소되면 다음 순서로 이용하실 수 있고, 호스트가 카톡으로 알려 드려요.","<b>You're waiting.</b> If the booking ahead of you is cancelled, you're next, and the host will let you know.")
+      : T("<b>앞 순위 신청이 확정됐어요.</b> 그분이 취소하면 이 날짜를 쓰실 수 있어요. 계속 기다리실지, 다른 날짜로 바꾸실지 골라 주세요.","<b>The request ahead of you was confirmed.</b> If they cancel, these dates are yours. Choose whether to keep waiting or switch to other dates.");
+    extra = `<div class="cal-row">${r.wait_choice === "wait" ? "" : `<button class="btn sm primary" data-a="chooseWait">${T("계속 기다리기","Keep waiting")}</button>`}<button class="btn sm" data-a="rebook" ${r.wait_choice === "wait" ? 'style="grid-column:1/-1"' : ""}>${T("취소하고 다른 날짜 신청하기","Cancel & request other dates")}</button></div>`;
   }
-  else if(r.status === "pending" && !isNotified(r.code)) extra = `<div class="notify-step"><b>💬 호스트와 카톡으로 연결하셨나요?</b>${notifyButtons(r)}</div>`;
+  else if(r.status === "pending" && !isNotified(r.code)) extra = `<div class="notify-step"><b>${T("💬 호스트와 카톡으로 연결하셨나요?","💬 Have you contacted the host?")}</b>${notifyButtons(r)}</div>`;
   else if(r.status === "confirmed"){
     if(r.door_code !== undefined && !r.reveal_by_host){
-      next = "체크인 정보가 열렸어요. 편한 시간에 입실하세요.";
+      next = T("체크인 정보가 열렸어요. 편한 시간에 입실하세요.","Your check-in details are ready. Arrive whenever suits you.");
       extra = `<div class="stack">
-        ${r.building_code ? `<div class="secret"><div><span class="small muted">건물 공동현관 비밀번호</span><br><b>${esc(r.building_code)}</b></div><button class="btn sm" data-a="copy" data-t="${esc(r.building_code)}">복사</button></div>` : ""}
-        <div class="secret"><div><span class="small muted">집 현관 비밀번호</span><br><b>${esc(r.door_code||"호스트에게 문의")}</b></div>${r.door_code?`<button class="btn sm" data-a="copy" data-t="${esc(r.door_code)}">복사</button>`:""}</div>
-        <div class="secret"><div><span class="small muted">와이파이 · ${esc(r.wifi_name||"-")}</span><br><b>${esc(r.wifi_pw||"-")}</b></div>${r.wifi_pw?`<button class="btn sm" data-a="copy" data-t="${esc(r.wifi_pw)}">복사</button>`:""}</div>
+        ${r.building_code ? `<div class="secret"><div><span class="small muted">${T("건물 공동현관 비밀번호","Building entrance code")}</span><br><b>${esc(r.building_code)}</b></div><button class="btn sm" data-a="copy" data-t="${esc(r.building_code)}">${T("복사","Copy")}</button></div>` : ""}
+        <div class="secret"><div><span class="small muted">${T("집 현관 비밀번호","Front door code")}</span><br><b>${esc(r.door_code||T("호스트에게 문의","Ask the host"))}</b></div>${r.door_code?`<button class="btn sm" data-a="copy" data-t="${esc(r.door_code)}">${T("복사","Copy")}</button>`:""}</div>
+        <div class="secret"><div><span class="small muted">${T("와이파이","Wi-Fi")} · ${esc(r.wifi_name||"-")}</span><br><b>${esc(r.wifi_pw||"-")}</b></div>${r.wifi_pw?`<button class="btn sm" data-a="copy" data-t="${esc(r.wifi_pw)}">${T("복사","Copy")}</button>`:""}</div>
         ${r.private_guide ? `<div class="callout">${nl(r.private_guide)}</div>` : ""}
       </div>`;
     }
     else if(r.reveal_by_host){
-      if(t < reveal) next = `${esc(r.name)}님 입실이 확정됐어요. 입실 전날(<b>${fmtD(reveal)}</b>) 카톡으로 출입문 비밀번호를 보내드려요.`;
-      else if(t <= lastDay(r.check_out)) next = "출입문 비밀번호는 카톡으로 보내드렸어요. 들어오신 뒤 안내문에 따라 바꿔 주시고, 퇴실하실 때는 비밀번호를 꼭 알려 주시거나, 처음 비밀번호로 다시 설정해 두고 나가 주세요.";
-      else next = "이용이 끝난 예약이에요. 머물러 주셔서 고마워요.";
+      if(t < reveal) next = T(`${esc(r.name)}님 입실이 확정됐어요. 입실 전날(<b>${fmtD(reveal)}</b>) 카톡으로 출입문 비밀번호를 보내드려요.`,`${esc(r.name)}, your stay is confirmed. We'll send the door code the day before check-in (<b>${fmtD(reveal)}</b>).`);
+      else if(t <= lastDay(r.check_out)) next = T("출입문 비밀번호는 카톡으로 보내드렸어요. 들어오신 뒤 안내문에 따라 바꿔 주시고, 퇴실하실 때는 비밀번호를 꼭 알려 주시거나, 처음 비밀번호로 다시 설정해 두고 나가 주세요.","We've sent you the door code. Please change it following the house guide after you arrive, and when you check out, tell us your code or reset it to the original.");
+      else next = T("이용이 끝난 예약이에요. 머물러 주셔서 고마워요.","This stay has ended. Thank you for staying with us.");
     }
-    else if(t < reveal) next = `${esc(r.name)}님 입실이 확정됐어요. 출입 비밀번호와 와이파이는 <b>${fmtD(reveal)}</b>부터 여기서 열려요.`;
-    else next = "이용이 끝난 예약이에요. 머물러 주셔서 고마워요.";
+    else if(t < reveal) next = T(`${esc(r.name)}님 입실이 확정됐어요. 출입 비밀번호와 와이파이는 <b>${fmtD(reveal)}</b>부터 여기서 열려요.`,`${esc(r.name)}, your stay is confirmed. The door code and Wi-Fi will appear here from <b>${fmtD(reveal)}</b>.`);
+    else next = T("이용이 끝난 예약이에요. 머물러 주셔서 고마워요.","This stay has ended. Thank you for staying with us.");
   }
-  else if(r.status === "declined") next = "이번 날짜는 마감됐어요. 먼저 신청하신 분으로 확정됐을 수 있어요. 다른 날짜로 다시 신청해 주세요.";
-  else if(r.status === "cancelled") next = "취소된 예약이에요. 환불을 원하시면 <b>호스트에게 카톡으로 연락</b>해 주세요.";
+  else if(r.status === "declined") next = T("이번 날짜는 마감됐어요. 먼저 신청하신 분으로 확정됐을 수 있어요. 다른 날짜로 다시 신청해 주세요.","These dates are no longer available — they may have been confirmed for someone who requested earlier. Please request other dates.");
+  else if(r.status === "cancelled") next = T("취소된 예약이에요. 환불을 원하시면 <b>호스트에게 카톡으로 연락</b>해 주세요.","This booking was cancelled. For a refund, please <b>contact the host</b> on KakaoTalk or by email.");
   return `<article class="ticket">
     <div class="ticket-top">
-      <div class="row"><span>${esc(r.name)}님 · ${r.guests}명</span><span class="pill ${r.status}">${held?"확정 후 대기":r.status==="pending"&&(r.queue||1)>1?`대기 ${r.queue}순위`:ST_LABEL[r.status]}</span></div>
+      <div class="row"><span>${T(`${esc(r.name)}님 · ${r.guests}명`,`${esc(r.name)} · ${r.guests} ${r.guests>1?"guests":"guest"}`)}</span><span class="pill ${r.status}">${held?T("확정 후 대기","Waitlisted"):r.status==="pending"&&(r.queue||1)>1?T(`대기 ${r.queue}순위`,`#${r.queue} in line`):stLabel(r.status)}</span></div>
       <div class="ticket-dates">
-        <div><span class="lbl">체크인</span>${bigDate(r.check_in)}</div>
-        <div class="nights">${n}일 →</div>
-        <div class="out"><span class="lbl">체크아웃</span>${bigDate(lastDay(r.check_out))}</div>
+        <div><span class="lbl">${T("체크인","Check-in")}</span>${bigDate(r.check_in)}</div>
+        <div class="nights">${n}${T("일"," days")} →</div>
+        <div class="out"><span class="lbl">${T("체크아웃","Check-out")}</span>${bigDate(lastDay(r.check_out))}</div>
       </div>
       <span class="small mono" style="color:var(--hdr-muted)">${esc(r.code)}</span>
     </div>
@@ -2119,9 +2465,9 @@ function myResult(r){
       ${dday ? `<span class="dday">${dday}</span>` : ""}
       <div class="next"><span class="eyebrow">Next</span><p>${next}</p></div>
       ${extra}
-      ${active && !held && r.check_out >= t ? `<div class="cal-row"><a class="btn sm" href="${gcalUrl(r)}" target="_blank" rel="noopener">구글 캘린더에 넣기</a><button class="btn sm" data-a="ics" data-code="${esc(r.code)}" data-in="${r.check_in}" data-out="${r.check_out}">휴대폰 캘린더에 넣기</button></div>` : ""}
-      ${r.status === "confirmed" && r.check_out >= t ? `<button class="btn sm" data-a="go" data-v="guide">퇴실 체크리스트 확인하기</button>` : ""}
-      ${canCancel && !held ? `<button class="btn sm ghost" data-a="askCancel" style="color:var(--rose)">예약 취소하기</button>` : ""}
+      ${active && !held && r.check_out >= t ? `<div class="cal-row"><a class="btn sm" href="${gcalUrl(r)}" target="_blank" rel="noopener">${T("구글 캘린더에 넣기","Google Calendar")}</a><button class="btn sm" data-a="ics" data-code="${esc(r.code)}" data-in="${r.check_in}" data-out="${r.check_out}">${T("휴대폰 캘린더에 넣기","Phone calendar")}</button></div>` : ""}
+      ${r.status === "confirmed" && r.check_out >= t ? `<button class="btn sm" data-a="go" data-v="guide">${T("퇴실 체크리스트 확인하기","View check-out checklist")}</button>` : ""}
+      ${canCancel && !held ? `<button class="btn sm ghost" data-a="askCancel" style="color:var(--rose)">${T("예약 취소하기","Cancel booking")}</button>` : ""}
     </div>
   </article>`;
 }
@@ -2329,7 +2675,7 @@ function bookingCard(b){
   if(["declined","cancelled"].includes(b.status) || (past && b.status === "confirmed")) acts.push(`<button class="btn sm ghost" data-a="delBooking" data-id="${b.id}">카드 지우기</button>`);
   if(b.status !== "blocked") acts.push(`<button class="btn sm ghost" data-a="editNote" data-id="${b.id}">메모</button>`);
   return `<article class="bk st-${b.status}">
-    <div class="head"><div>${b.status==="pending"&&!held?`<span class="new-tag">새 신청</span>`:""}<b>${esc(b.status==="blocked"?"호스트 사용":b.name)}</b> ${b.status!=="blocked"?`<span class="small muted">${b.guests}명</span>`:""}<div class="when">${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} · ${n}일</div></div><span class="pill ${b.status}">${held ? "확정 후 대기" : b.status==="pending" && S.admin.bookings.some(x=>x.id!==b.id&&x.status==="pending"&&overlap(x,b)) ? `대기 ${adminQueue(b)}순위` : isClosed(b) ? "마감" : ST_LABEL[b.status]}</span></div>
+    <div class="head"><div>${b.status==="pending"&&!held?`<span class="new-tag">새 신청</span>`:""}<b>${esc(b.status==="blocked"?"호스트 사용":b.name)}</b>${/🌐 EN/.test(b.message||"")?` <span class="en-tag">🌐 EN</span>`:""} ${b.status!=="blocked"?`<span class="small muted">${b.guests}명</span>`:""}<div class="when">${fmtD(b.check_in)} → ${fmtD(lastDay(b.check_out))} · ${n}일</div></div><span class="pill ${b.status}">${held ? "확정 후 대기" : b.status==="pending" && S.admin.bookings.some(x=>x.id!==b.id&&x.status==="pending"&&overlap(x,b)) ? `대기 ${adminQueue(b)}순위` : isClosed(b) ? "마감" : ST_LABEL[b.status]}</span></div>
     ${b.status !== "blocked" ? `<div class="meta">
       <span>${b.phone ? `<a href="tel:${esc(b.phone)}">${esc(fmtPhone(b.phone))}</a>` : ""}</span>
       ${b.kakao ? `<span>카톡 ${esc(b.kakao)}</span>` : ""}
@@ -2421,15 +2767,38 @@ function listEd(path,kind,addLabel){
     else if(kind === "lv") f = `<input type="text" id="${id}-l" data-bind="${p}.label" value="${esc(x.label)}" placeholder="항목"><textarea id="${id}-v" data-bind="${p}.value" style="min-height:60px" placeholder="내용">${esc(x.value)}</textarea>`;
     else if(kind === "tb") f = `<input type="text" id="${id}-t" data-bind="${p}.title" value="${esc(x.title)}" placeholder="제목"><textarea id="${id}-b" data-bind="${p}.body" placeholder="내용">${esc(x.body)}</textarea>`;
     else if(kind === "proc") f = `<div class="row"><select id="${id}-s" data-bind="${p}.step" style="width:auto">${["apply","confirm","checkin","checkout","change","dot"].map(k=>`<option value="${k}" ${x.step===k?"selected":""}>${{apply:"신청",confirm:"확정",checkin:"입실",checkout:"퇴실",change:"변경",dot:"기타"}[k]} 아이콘</option>`).join("")}</select></div><input type="text" id="${id}-t" data-bind="${p}.title" value="${esc(x.title)}" placeholder="단계 이름"><input type="text" id="${id}-k" data-bind="${p}.key" value="${esc(x.key||"")}" placeholder="핵심 한 줄 (색 글씨로 보여요)"><textarea id="${id}-b" data-bind="${p}.body" placeholder="설명">${esc(x.body)}</textarea>`;
-    else if(kind === "am") f = `<div class="row"><span class="am-prev">${icon(x.icon)}</span><select id="${id}-i" data-bind="${p}.icon" data-rerender="1" style="width:auto;flex:1">${Object.keys(ICONS).filter(k=>!["apply","confirm","checkin","checkout","change"].includes(k)).map(k=>`<option value="${k}" ${x.icon===k?"selected":""}>${k}</option>`).join("")}</select><select id="${id}-g" data-bind="${p}.group" style="width:auto;flex:1">${AM_GROUPS.map(g=>`<option ${x.group===g?"selected":""}>${g}</option>`).join("")}</select></div><input type="text" id="${id}-l" data-bind="${p}.label" value="${esc(x.label)}" placeholder="이름"><input type="text" id="${id}-n" data-bind="${p}.note" value="${esc(x.note||"")}" placeholder="작은 설명 (선택)">`;
+    else if(kind === "am") f = `<div class="row"><span class="am-prev">${icon(x.icon)}</span><select id="${id}-i" data-bind="${p}.icon" data-rerender="1" style="width:auto;flex:1">${Object.keys(ICONS).filter(k=>!["apply","confirm","checkin","checkout","change"].includes(k)).map(k=>`<option value="${k}" ${x.icon===k?"selected":""}>${k}</option>`).join("")}</select><select id="${id}-g" data-bind="${p}.group" style="width:auto;flex:1">${(path.startsWith("en.") ? AM_GROUPS_EN : AM_GROUPS).map(g=>`<option ${x.group===g?"selected":""}>${g}</option>`).join("")}</select></div><input type="text" id="${id}-l" data-bind="${p}.label" value="${esc(x.label)}" placeholder="이름"><input type="text" id="${id}-n" data-bind="${p}.note" value="${esc(x.note||"")}" placeholder="작은 설명 (선택)">`;
     else if(kind === "notice") f = `<input type="text" id="${id}-t" data-bind="${p}.title" value="${esc(x.title)}" placeholder="제목"><textarea id="${id}-b" data-bind="${p}.body" placeholder="내용">${esc(x.body)}</textarea><div class="row"><input type="date" id="${id}-d" data-bind="${p}.date" value="${esc(x.date)}" style="width:auto"><label class="check"><input type="checkbox" id="${id}-p" data-bind="${p}.pinned" ${x.pinned?"checked":""}><span>소개 화면 위에 고정</span></label></div>`;
     return `<div class="ed-item"><div class="fields">${f}</div>${ops(path,i,arr.length)}</div>`;
   };
   return `${arr.map(item).join("")}<button class="btn sm" data-a="ladd" data-p="${path}" data-k="${kind}">+ ${addLabel}</button>`;
 }
+function hostContentEn(d){
+  if(!d.en || typeof d.en !== "object") d.en = {};
+  const base = defaultContentEn();
+  EN_TEXT_KEYS.forEach(k => { if(d.en[k] === undefined || d.en[k] === null || d.en[k] === "") d.en[k] = clone(base[k]); });
+  return `<div class="stack" style="gap:22px">
+    ${edLangSw()}
+    <div class="callout small">영어로 보는 손님에게 보이는 글이에요. 요금 숫자, 사진, 연락처, 최소·최대 일수는 한글 내용과 같이 쓰여서 여기에는 없어요.<br><b>퇴실 체크 항목은 한글과 같은 개수·같은 순서로</b> 맞춰 주세요. (손님이 언어를 바꿔도 체크가 그대로 이어져요)</div>
+    <div class="ed-sec"><h3>기본 정보 (영어)</h3>${inp("en.name","집 이름")}${inp("en.tagline","한 줄 소개")}${inp("en.intro","소개글",{area:true})}<b class="small">핵심 특징 (소개 화면 칩)</b>${listEd("en.facts","str","특징 추가")}</div>
+    <div class="ed-sec"><h3>이용 조건 (영어)</h3>${listEd("en.conditions","lv","조건 추가")}</div>
+    <div class="ed-sec"><h3>예약은 이렇게 진행돼요 (영어)</h3>${listEd("en.process","proc","단계 추가")}</div>
+    <div class="ed-sec"><h3>공지사항 (영어)</h3><p class="small muted">한글 공지를 새로 올리셨다면 여기에도 영어로 하나 추가해 주세요.</p>${listEd("en.notices","notice","공지 추가")}</div>
+    <div class="ed-sec"><h3>공간 정보 (영어)</h3>${listEd("en.info","lv","항목 추가")}</div>
+    <div class="ed-sec"><h3>시설 및 비품 안내 (영어)</h3>${inp("en.amenityNote","안내 문구")}${listEd("en.amenities","am","항목 추가")}</div>
+    <div class="ed-sec"><h3>위치와 교통 (영어)</h3>${listEd("en.location","lv","항목 추가")}</div>
+    <div class="ed-sec"><h3>건물과 동네 (영어)</h3>${listEd("en.building","lv","항목 추가")}</div>
+    <div class="ed-sec"><h3>퇴실 전 지켜주셔야 할 일 (영어)</h3>${inp("en.stayIntro","안내 문구",{area:true})}${listEd("en.checklist","str","할 일 추가")}</div>
+    <div class="ed-sec"><h3>집 근처에서 알아두면 좋은 정보 (영어)</h3>${listEd("en.guideItems","tb","안내 추가")}</div>
+    <div class="savebar"><span class="grow small" id="dirty-flag">${S.admin.dirty?"저장하지 않은 수정이 있어요":"저장된 상태예요"}</span><button class="btn ghost sm" data-a="discard" ${S.admin.dirty?"":"disabled"}>되돌리기</button><button class="btn primary" data-a="saveContent" id="save-btn" ${S.admin.dirty?"":"disabled"}>저장</button></div>
+  </div>`;
+}
+function edLangSw(){ const en = S.admin.edLang === "en"; return `<div class="seg ed-lang"><button data-a="edLang" data-l="ko" ${en?"":'aria-pressed="true"'}>한글 내용</button><button data-a="edLang" data-l="en" ${en?'aria-pressed="true"':""}>영어 내용 (EN)</button></div>`; }
 function hostContent(){
   const d = ensureDraft();
+  if(S.admin.edLang === "en") return hostContentEn(d);
   return `<div class="stack" style="gap:22px">
+    ${edLangSw()}
     <div class="ed-sec"><h3>기본 정보</h3>${inp("name","집 이름")}${inp("tagline","한 줄 소개")}${inp("intro","소개글",{area:true})}<b class="small">핵심 특징 (소개 화면 칩)</b>${listEd("facts","str","특징 추가")}</div>
     <div class="ed-sec"><h3>이용 조건</h3><p class="small muted">예약 화면과 이용안내에 그대로 보여요.</p>${listEd("conditions","lv","조건 추가")}
       <b class="small">신청 제한 (달력에서 자동 확인)</b>
@@ -2607,16 +2976,79 @@ const PARKING_HTML = `
 <h3 class="trans-sec">🅿️ 방문 차량 <span>지원이 어려워요</span></h3>
 <p>잠깐 들르는 손님 차량은 호스트가 주차 앱으로 하나씩 등록해야 해서, 바로 처리되지 않을 때가 많아요.</p>
 <p>그래서 무료 주차는 <b>머무시는 분 차량 1대</b>로만 지원하고, 방문 차량 주차는 지원이 어려워요. 양해 부탁드려요.</p>`;
+const DISCLAIMER_EN = `<p class="trans-note">※ These transport tips are my personal suggestions. Please double-check before you go so everything goes smoothly.</p>`;
+const ADDR_CARD_EN = `<div class="trans-opt"><b>Show this address to your taxi driver</b>
+<p>경기도 성남시 수정구 위례서일로 46 엘포트 한라비발디<br><small class="muted">(46 Wiryeseoil-ro, Sujeong-gu, Seongnam-si · EL FORT Halla Vivaldi, near Namwirye Station Exit 3)</small></p></div>`;
+const MAP_TIP_EN = `<div class="trans-opt"><b>Naver Map or KakaoMap work best for directions.</b><p>They have the most accurate real-time info, and both can be used in English.</p></div>`;
+const AIR_TAXI_EN = `<dl class="trans-kv"><dt>Time</dt><dd>About 60–80 min (outside rush hour)</dd><dt>Fare</dt><dd>About ₩65,000–75,000 including tolls (daytime)<br><small>During rush hour or the late-night surcharge (10 pm–4 am) it can be ₩80,000–90,000 or more.</small></dd></dl>`;
+const AIR_BUS_EN = `<p>Choose between bus 6600 (direct to Wirye) and bus 6300 (via Garak Market Station). Adult one-way fare is ₩17,000.</p>
+<div class="trans-opt"><b>① Bus 6600 · direct, no transfer</b>
+<p>Get off at Wirye-dong Community Center or Jangji Station Exit 2; from there it's a short taxi ride (base fare). It runs only 9 times a day, so check the timetable in advance.</p></div>
+<div class="trans-opt"><b>② Bus 6300 + taxi · more frequent</b>
+<p>Get off at Garak Market Station (about 70–80 min) → taxi about 10 min, around ₩5,000. To the airport, do the reverse; buses run every 15–60 min.</p></div>
+<p class="trans-note">Bus 6200 doesn't stop at Garak Market Station, so it won't work.</p>
+<div class="callout small">Times and routes can change, so please check the <b>Seoul Airport Limousine timetable</b> before you go.</div>`;
+const AIR_SUB_EN = `<dl class="trans-kv"><dt>Time</dt><dd>About 1 hr 30–40 min · 2 transfers</dd><dt>Route</dt><dd>Incheon Airport Station → <b>AREX Airport Railroad</b> → Gimpo Airport Station → <b>Line 9 Express</b> → Seokchon Station → <b>Line 8</b> (toward Moran) → Namwirye Station<br><small>Reverse the order to go to the airport</small></dd><dt>Note</dt><dd>The Line 9 Express is very crowded at rush hour (7–9 am, 6–8 pm). With lots of luggage, avoid those times or take a taxi or the airport bus.</dd></dl>`;
+const TRANS_TABS_EN = {
+taxi:{label:"Taxi", html:`
+<h3 class="trans-sec">🚕 Getting a taxi <span>No Korean taxi app needed</span></h3>
+<div class="trans-opt"><b>Uber app</b><p>You can use the same Uber app and card you use in the US. Note that requesting an Uber in Korea sends a regular Korean taxi.</p></div>
+<div class="trans-opt"><b>Seongnam private taxi (phone)</b> · <a href="tel:0317554000"><b>031-755-4000</b></a>
+<p>Call and an operator will send the nearest private taxi. The dispatch service is free; you just need a phone that works in Korea. They don't take advance bookings, only immediate pickups, so call when you're ready to go, like with Uber. (The operator may only speak Korean.)</p></div>
+${ADDR_CARD_EN}
+<button class="air-link" data-a="transOpen" data-k="airport">✈️ For getting to Incheon Airport, see the 'Airport' tab ›</button>`},
+subway:{label:"Subway", html:`
+<h3 class="trans-sec">🚇 From Namwirye Station to Gangnam · Pangyo</h3>
+<p>By subway it's about 25–30 minutes to Gangnam and about 25 minutes to Pangyo.</p>
+<h3 class="trans-sec">📍 Worth a visit by subway</h3>
+<div class="trans-opt"><b>1. Seoul Forest</b>
+<p>One of Seoul's best-loved parks, with wide lawns and forest paths. The nearby Seongsu-dong café street is great to explore too.</p>
+<dl class="trans-kv"><dt>Route</dt><dd>Namwirye → Bokjeong → Seoul Forest<br><small>Just one transfer at Bokjeong (Line 8 → Suin-Bundang Line).</small></dd><dt>Time</dt><dd>About 30 min · 1 transfer</dd></dl></div>
+<div class="trans-opt"><b>2. Garden Five mall · E-Mart</b>
+<p>A shopping mall with restaurants, plus a large E-Mart supermarket (Garden Five branch) downstairs — handy for groceries.</p>
+<dl class="trans-kv"><dt>Route</dt><dd><b>Line 8</b> Namwirye → 2 stops toward Byeollae → Jangji Station<br><small>From Jangji Station Exit 4, the underground shopping street leads to Garden Five and E-Mart.</small></dd><dt>Time</dt><dd>About 15 min · E-Mart is on B1 of the Garden Five Tool building</dd></dl></div>
+<div class="trans-opt"><b>Good to know</b>
+<ul><li>You can buy a transit card (T-money) at the convenience store in the building.</li><li>If you need it for shopping, take the personal shopping cart from the cabinet by the front door.</li><li>Naver Map or KakaoMap work best for directions — accurate real-time info, and both can be used in English.</li></ul></div>
+<button class="air-link" data-a="transOpen" data-k="airport">✈️ For getting to Incheon Airport, see the 'Airport' tab ›</button>`},
+bus:{label:"Bus", html:`
+<h3 class="trans-sec">🚌 Local buses <span>For Gangnam the subway is much faster, so it's not listed</span></h3>
+<div class="trans-opt"><b>① Bus 9200 (express) · toward Myeongdong · Namdaemun · Seoul Station</b>
+<dl class="trans-kv"><dt>Main stops</dt><dd>Near Namwirye Station → Segok-dong → Soonchunhyang Univ. Hospital → Seoul Paik Hospital (near Myeongdong) → Euljiro 2-ga → Seoul Station Bus Transfer Center</dd><dt>Frequency</dt><dd>Weekdays every 20–30 min · weekends every 30–40 min</dd><dt>Where to board</dt><dd>Changgok Intersection stop on the main road (ID 05118)<br><small>Take Exit 3 and walk about 200 m toward the main road (3 min)</small></dd><dt>Time</dt><dd>About 45–50 min</dd></dl></div>
+<div class="trans-opt"><b>② Bus 53 (weekends & holidays only) · toward Namhansanseong (summit rotary)</b>
+<dl class="trans-kv"><dt>Main stops</dt><dd>Namwirye Station → Wirye Forest Booyoung → Sanseong Station → Korea Polytechnic → Utnongol → South Gate Ticket Office → Namhansanseong Rotary (last stop)</dd><dt>Frequency</dt><dd>Weekends and holidays only · every 30–70 min (24 runs a day)</dd><dt>Where to board</dt><dd>The plaza stop right outside Namwirye Station Exit 3 (ID 5166)</dd><dt>Time</dt><dd>About 25–30 min<br><small>From the rotary: restaurants 1–3 min on foot, fortress entrance 5–15 min</small></dd><dt>On weekdays</dt><dd>Line 8 Namwirye → Sanseong (1 stop) → Exit 2, transfer to bus 9 · about 25 min</dd></dl></div>
+${MAP_TIP_EN}
+<button class="air-link" data-a="transOpen" data-k="airport">✈️ For getting to Incheon Airport, see the 'Airport' tab ›</button>`},
+airport:{label:"Airport", html:`
+<p>Incheon Airport ↔ Sunlight House: compare three options.</p>
+<h3 class="trans-sec">🚗 Taxi <span>Most comfortable</span></h3>
+<p>Goes straight from the airport to the officetel in Wirye. Plenty of taxis wait at the airport taxi stand, so you can usually get one right away.</p>
+${AIR_TAXI_EN}
+<h3 class="trans-sec">🚌 Airport bus</h3>
+${AIR_BUS_EN}
+<h3 class="trans-sec">🚇 Subway <span>Punctual and cheap</span></h3>
+${AIR_SUB_EN}
+<p class="trans-note">Before you set off, check the best real-time route on KakaoMap or Naver Map.</p>
+${ADDR_CARD_EN}`}
+};
+const PARKING_HTML_EN = `
+<h3 class="trans-sec">🚗 Guest's car <span>1 free</span></h3>
+<p>One car can park free of charge during your stay. <b>If you plan to rent a car and need parking, please let us know in advance.</b></p>
+<dl class="trans-kv"><dt>Registration</dt><dd>The car must be registered with the building's management office. Please send us your <b>license plate number</b> on KakaoTalk or by email before check-in.</dd><dt>Form</dt><dd>A parking registration form is in the <b>house guide</b> inside. Fill it in and hand it to the management office.</dd></dl>
+<h3 class="trans-sec">🅿️ Visitors' cars <span>Not available</span></h3>
+<p>Short-term visitor cars have to be registered one by one by the host in a parking app, which often can't be done right away.</p>
+<p>So free parking is limited to <b>the staying guest's one car</b>, and we can't offer parking for visitors. Thank you for understanding.</p>`;
+function transTabs(){ return EN() ? TRANS_TABS_EN : TRANS_TABS; }
+
 function viewTrans(){
-  const park = S.trans === "parking";
-  const tab = TRANS_TABS[S.trans] ? S.trans : "taxi";
-  const body = park ? PARKING_HTML : `<nav class="trans-nav">${Object.entries(TRANS_TABS).map(([k,t])=> `<button data-a="transOpen" data-k="${k}" ${k===tab?'aria-current="true"':""}>${t.label}</button>`).join("")}</nav>` + TRANS_TABS[tab].html + DISCLAIMER;
+  const park = S.trans === "parking", TT = transTabs();
+  const tab = TT[S.trans] ? S.trans : "taxi";
+  const body = park ? (EN() ? PARKING_HTML_EN : PARKING_HTML) : `<nav class="trans-nav">${Object.entries(TT).map(([k,t])=> `<button data-a="transOpen" data-k="${k}" ${k===tab?'aria-current="true"':""}>${t.label}</button>`).join("")}</nav>` + TT[tab].html + (EN() ? DISCLAIMER_EN : DISCLAIMER);
   return `<div class="overlay trans-ov" data-a="transBg"><div class="dialog trans-dlg" role="dialog" aria-modal="true">
-    <div class="trans-head"><h3>${park ? "주차 안내" : "교통 안내 · " + TRANS_TABS[tab].label}</h3><button class="trans-x" data-a="transClose" aria-label="닫기">✕</button></div>
+    <div class="trans-head"><h3>${park ? T("주차 안내","Parking") : T("교통 안내 · ","Getting around · ") + TT[tab].label}</h3><button class="trans-x" data-a="transClose" aria-label="${T("닫기","Close")}">✕</button></div>
     <div class="trans-body">${body}</div></div></div>`;
 }
 // 달력에서 고를 수 없는 날을 눌렀을 때: 화면 가운데 팝업으로 바로 보이게
-function calAlert(title, body){ S.dialog = {title, body: body || "", okLabel:"확인", noCancel:true, center:true, icon:"📅"}; render(); }
+function calAlert(title, body){ S.dialog = {title, body: body || "", okLabel:T("확인","OK"), noCancel:true, center:true, icon:"📅"}; render(); }
 function viewDialog(){
   const d = S.dialog;
   return `<div class="overlay${d.center?" center":""}" data-a="dlgBg"><div class="dialog${d.center?" cal-alert":""}" role="dialog" aria-modal="true">
@@ -2627,16 +3059,16 @@ function viewDialog(){
     ${d.input !== undefined ? `<input type="text" id="dlg-input" value="${esc(d.input)}" maxlength="200" placeholder="${esc(d.placeholder||"")}">` : ""}
     <div class="row" style="justify-content:flex-end;flex-wrap:wrap">
       ${d.alt ? `<button class="btn ghost" data-a="dlgAlt" style="margin-right:auto">${esc(d.alt.label)}</button>` : ""}
-      ${d.noCancel ? "" : `<button class="btn ghost" data-a="dlgCancel">${esc(d.cancelLabel || "취소")}</button>`}
-      <button class="btn ${d.danger?"danger":"dark"}" data-a="dlgOk">${esc(d.okLabel || "확인")}</button>
+      ${d.noCancel ? "" : `<button class="btn ghost" data-a="dlgCancel">${esc(d.cancelLabel || T("취소","Cancel"))}</button>`}
+      <button class="btn ${d.danger?"danger":"dark"}" data-a="dlgOk">${esc(d.okLabel || T("확인","OK"))}</button>
     </div>
   </div></div>`;
 }
 function viewLightbox(){
   const ph = allPhotos(), i = S.lightbox;
   [i-1,i+1].forEach(k => { if(ph[k]){ const im = new Image(); im.src = ph[k].url; } });
-  return `<div class="lightbox" data-a="lbClose"><img src="${esc(ph[i].url)}" alt="${esc(ph[i].caption||"")}">${ph[i].caption?`<p>${esc(ph[i].caption)}</p>`:""}<p class="swipe-hint">← 좌우로 밀어 넘기기 →</p>
-    <div class="row"><span style="color:#e6e9ec" class="small">${i+1} / ${ph.length}</span><button class="btn sm" data-a="lbClose">닫기</button></div></div>`;
+  return `<div class="lightbox" data-a="lbClose"><img src="${esc(ph[i].url)}" alt="${esc(ph[i].caption||"")}">${ph[i].caption?`<p>${esc(ph[i].caption)}</p>`:""}<p class="swipe-hint">${T("← 좌우로 밀어 넘기기 →","← Swipe left or right →")}</p>
+    <div class="row"><span style="color:#e6e9ec" class="small">${i+1} / ${ph.length}</span><button class="btn sm" data-a="lbClose">${T("닫기","Close")}</button></div></div>`;
 }
 
 /* ---------- messages ---------- */
@@ -2844,8 +3276,8 @@ function makeIcs(code,ci,co){
   const c = S.content, f = s => s.replace(/-/g,"");
   const stamp = new Date().toISOString().replace(/[-:]/g,"").slice(0,15)+"Z";
   return ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//JennyRyu//Stay//KO","BEGIN:VEVENT",`UID:${code}@stay`,`DTSTAMP:${stamp}`,`DTSTART;VALUE=DATE:${f(ci)}`,`DTEND;VALUE=DATE:${f(co)}`,
-    `SUMMARY:${c.name} 숙박`,`DESCRIPTION:예약코드 ${code}`,`LOCATION:남위례역`,
-    "BEGIN:VALARM","ACTION:DISPLAY","DESCRIPTION:내일 체크인이에요","TRIGGER:-PT9H","END:VALARM","END:VEVENT","END:VCALENDAR"].join("\r\n");
+    T(`SUMMARY:${c.name} 숙박`,"SUMMARY:Stay at Sunlight House"),T(`DESCRIPTION:예약코드 ${code}`,`DESCRIPTION:Booking code ${code}`),T("LOCATION:남위례역","LOCATION:Namwirye Station\\, Seongnam"),
+    "BEGIN:VALARM","ACTION:DISPLAY",T("DESCRIPTION:내일 체크인이에요","DESCRIPTION:Check-in is tomorrow"),"TRIGGER:-PT9H","END:VALARM","END:VEVENT","END:VCALENDAR"].join("\r\n");
 }
 function download(name,text,type){
   try{ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text],{type})); a.download = name; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },500); }
@@ -2880,7 +3312,7 @@ async function fetchFx(date){   // date: "YYYY-MM-DD" 또는 "latest"
 async function loadFx(){ const v = await fetchFx("latest"); if(v){ S.fx = v; render(); } }
 function usdOf(manwon, fx){ fx = fx || S.fx; return fx && manwon ? Math.round(manwon * 10000 / fx.rate) : null; }
 function fmtUsd(n){ return "$" + Number(n).toLocaleString("en-US"); }
-function fxLine(fx){ fx = fx || S.fx; return fx ? `1 USD = ${Math.round(fx.rate).toLocaleString("ko-KR")}원 (${fx.date.replace(/-/g,".")} 표준 환율)` : ""; }
+function fxLine(fx){ fx = fx || S.fx; if(!fx) return ""; if(EN()) return `1 USD = ₩${Math.round(fx.rate).toLocaleString("en-US")} (reference rate, ${fmtD(fx.date).replace(/ \(.*\)/,"")}, ${fx.date.slice(0,4)})`; return `1 USD = ${Math.round(fx.rate).toLocaleString("ko-KR")}원 (${fx.date.replace(/-/g,".")} 표준 환율)`; }
 async function loadContent(){
   try{ S.content = await api.getContent(); S.loadErr = null; }
   catch(e){ S.loadErr = errMsg(e); }
@@ -2888,7 +3320,7 @@ async function loadContent(){
 }
 async function loadBusy(){
   try{ setBusy(await api.busy()); if(S.view === "book" && !S.sel.out) render(); }
-  catch(e){ toast("예약 현황을 불러오지 못했어요"); }
+  catch(e){ toast(T("예약 현황을 불러오지 못했어요","Couldn't load availability")); }
 }
 function setLinked(r,last4){
   if(r && r.status === "confirmed" && r.check_out >= addDays(todayStr(),-3)) S.linked = Object.assign({}, r, {last4, checks: r.checks || {}});
@@ -2919,7 +3351,7 @@ function rememberMy(code,last4,r){
 }
 function savedItem(x){
   const off = ["cancelled","declined"].includes(x.status);
-  const label = !x.status ? "" : x.held ? "확정 후 대기" : ST_LABEL[x.status] || "";
+  const label = !x.status ? "" : x.held ? T("확정 후 대기","Waitlisted") : stLabel(x.status);
   const d = s => { const t = new Date(s+"T00:00:00Z"); return `${MON_EN[t.getUTCMonth()]} ${t.getUTCDate()}`; };
   const dates = x.check_in ? `${d(x.check_in)} → ${d(lastDay(x.check_out))}` : "";
   return `<button class="saved-item${off?" off":""}" data-a="openSaved" data-code="${esc(x.code)}" data-l4="${esc(x.last4)}">
@@ -2941,6 +3373,7 @@ async function refreshSaved(){
 /* ---------- actions ---------- */
 const A = {
   go: el => go(el.dataset.v),
+  setLang: el => { S.lang = el.dataset.l === "en" ? "en" : "ko"; LS.set("stay_lang", S.lang); try{ const u = new URL(location.href); if(u.searchParams.has("lang")){ u.searchParams.delete("lang"); history.replaceState(null,"",u.pathname + (u.search||"") + u.hash); } }catch(e){} render(); },
   reload: () => loadContent(),
   openPending: () => { S.admin.tab = "bookings"; S.admin.filter = "active"; go("host"); },
   hardRefresh: async () => {
@@ -2962,11 +3395,11 @@ const A = {
     if(d < t) return;
     // 이미 체크인이 있으면: 초록 테두리 날짜(1주 단위)를 누르면 기간을 늘리거나 줄임
     if(ci && d > ci && validCheckout(ci, addDays(d,1))){ S.sel.out = addDays(d,1); render(); return; }
-    if(ci && co && d > ci && d < co){ calAlert("이미 고른 기간 안의 날짜예요", `예약은 ${weeksLabel(unitOf())} 단위로 잡혀요.\n\n다른 날짜로 바꾸려면 아래 [다시]를 눌러 선택을 지운 뒤, 체크인 날짜부터 다시 골라 주세요.`); return; }
-    if(S.busyMap[d]){ calAlert("이미 예약이 확정된 날짜예요", "다른 날짜를 골라 주세요. 흰색 날짜가 신청할 수 있는 날이에요."); return; }
+    if(ci && co && d > ci && d < co){ calAlert(T("이미 고른 기간 안의 날짜예요","That date is already in your selection"), T(`예약은 ${weeksLabel(unitOf())} 단위로 잡혀요.\n\n다른 날짜로 바꾸려면 아래 [다시]를 눌러 선택을 지운 뒤, 체크인 날짜부터 다시 골라 주세요.`,`Bookings are made in ${unitOf()/7}-week blocks.\n\nTo change dates, tap [Reset] below to clear your selection, then choose a check-in date again.`)); return; }
+    if(S.busyMap[d]){ calAlert(T("이미 예약이 확정된 날짜예요","That date is already booked"), T("다른 날짜를 골라 주세요. 흰색 날짜가 신청할 수 있는 날이에요.","Please choose another date. White dates are available.")); return; }
     // 새 체크인: 기본 4주를 자동으로 잡기
     const end = addDays(d, Math.max(unitOf(), c.minNights));
-    if(!validCheckout(d, end)){ const w = weeksLabel(diffDays(d,end)); calAlert(`이 날부터는 예약할 수 없어요`, `최소 ${w} 단위의 예약이에요.\n이 날부터 ${w} 안에 이미 확정된 예약이 있어요.\n\n${w}가 통째로 비어 있는 날짜를 골라 주세요.\n\n${w}보다 짧게 머무셔야 하면\n호스트에게 직접 문의해 주세요.`); return; }
+    if(!validCheckout(d, end)){ const w = weeksLabel(diffDays(d,end)); calAlert(T(`이 날부터는 예약할 수 없어요`,`You can't start a booking on this date`), T(`최소 ${w} 단위의 예약이에요.\n이 날부터 ${w} 안에 이미 확정된 예약이 있어요.\n\n${w}가 통째로 비어 있는 날짜를 골라 주세요.\n\n${w}보다 짧게 머무셔야 하면\n호스트에게 직접 문의해 주세요.`,`The minimum stay is ${w}.\nThere's already a confirmed booking within ${w} of this date.\n\nPlease choose a date with ${w} fully free.\n\nIf you need a shorter stay,\nplease contact the host directly.`)); return; }
     S.sel = {in:d, out:end}; render();
   },
   stepWeek: el => {
@@ -2974,7 +3407,7 @@ const A = {
     if(!ci || !co) return;
     const nx = addDays(co, k * stepOf());
     if(validCheckout(ci, nx)){ S.sel.out = nx; render(); return; }
-    calAlert(k < 0 ? `${weeksLabel(Math.max(unitOf(),S.content.minNights))}보다 짧게는 줄일 수 없어요` : (diffDays(ci,nx) > S.content.maxNights ? `최대 ${weeksLabel(S.content.maxNights)}까지 신청할 수 있어요` : "다음 주에 이미 확정된 예약이 있어서 늘릴 수 없어요"));
+    calAlert(k < 0 ? T(`${weeksLabel(Math.max(unitOf(),S.content.minNights))}보다 짧게는 줄일 수 없어요`,`You can't go shorter than ${weeksLabel(Math.max(unitOf(),S.content.minNights))}`) : (diffDays(ci,nx) > S.content.maxNights ? T(`최대 ${weeksLabel(S.content.maxNights)}까지 신청할 수 있어요`,`The maximum stay is ${weeksLabel(S.content.maxNights)}`) : T("다음 주에 이미 확정된 예약이 있어서 늘릴 수 없어요","The following week is already booked, so you can't extend")));
   },
   openSaved: el => { window.scrollTo(0,0); openFromList(); doLookup(el.dataset.code, el.dataset.l4); },
   navBack: () => {
@@ -3014,28 +3447,28 @@ const A = {
     const b = (S.submitted && S.submitted.code === code) ? S.submitted : (S.my.result && S.my.result.code === code ? S.my.result : S.submitted);
     const text = notifyText(b);
     if(el.tagName === "A"){ S.kakaoOpened = true; setTimeout(render, 400); }
-    try{ navigator.clipboard.writeText(text).then(()=>toast("신청 내용을 복사했어요. 카톡에 붙여넣어 주세요"),()=>{}); }catch(e){}
+    try{ navigator.clipboard.writeText(text).then(()=>toast(T("신청 내용을 복사했어요. 카톡에 붙여넣어 주세요","Request details copied. Paste them in the chat")),()=>{}); }catch(e){}
   },
   ics: el => download(`stay-${el.dataset.code}.ics`, makeIcs(el.dataset.code, el.dataset.in, el.dataset.out), "text/calendar"),
   chooseWait: async () => {
-    try{ const ok = await api.chooseWait(S.my.code, S.my.last4); if(ok){ toast("계속 기다릴게요. 호스트에게도 보여요"); S.my.result = await api.lookup(S.my.code,S.my.last4); } else toast("저장하지 못했어요. 호스트에게 카톡으로 알려 주세요"); }
+    try{ const ok = await api.chooseWait(S.my.code, S.my.last4); if(ok){ toast(T("계속 기다릴게요. 호스트에게도 보여요","Got it — you'll keep waiting. The host can see this too")); S.my.result = await api.lookup(S.my.code,S.my.last4); } else toast(T("저장하지 못했어요. 호스트에게 카톡으로 알려 주세요","Couldn't save. Please let the host know")); }
     catch(e){ toast(errMsg(e)); }
     render();
   },
   rebook: () => {
-    S.dialog = {title:"취소하고 다른 날짜로 신청할까요?", body:"이 대기 신청은 취소돼요. 취소한 뒤 예약 화면에서 다른 날짜를 골라 주세요.", okLabel:"취소하고 다른 날짜 고르기", danger:true, onOk: async () => {
-      try{ const ok = await api.cancel(S.my.code, S.my.last4); if(ok){ toast("대기 신청을 취소했어요. 다른 날짜를 골라 주세요"); S.my.result = await api.lookup(S.my.code,S.my.last4); S.dialog = null; go("book"); return; } else toast("지금은 앱에서 취소할 수 없어요. 호스트에게 연락해 주세요"); }
+    S.dialog = {title:T("취소하고 다른 날짜로 신청할까요?","Cancel and request other dates?"), body:T("이 대기 신청은 취소돼요. 취소한 뒤 예약 화면에서 다른 날짜를 골라 주세요.","This waitlist request will be cancelled. Then choose other dates on the booking page."), okLabel:T("취소하고 다른 날짜 고르기","Cancel & choose dates"), cancelLabel:T("취소","Back"), danger:true, onOk: async () => {
+      try{ const ok = await api.cancel(S.my.code, S.my.last4); if(ok){ toast(T("대기 신청을 취소했어요. 다른 날짜를 골라 주세요","Waitlist request cancelled. Please choose other dates")); S.my.result = await api.lookup(S.my.code,S.my.last4); S.dialog = null; go("book"); return; } else toast(T("지금은 앱에서 취소할 수 없어요. 호스트에게 연락해 주세요","You can't cancel in the app right now. Please contact the host")); }
       catch(e){ toast(errMsg(e)); }
       render();
     }}; render();
   },
   askCancel: () => {
     const prev = S.my.result || {}, paid = prev.status === "confirmed";
-    S.dialog = {title:"예약을 취소할까요?", body: paid ? "취소하면 되돌릴 수 없어요.\n\n⚠️ 환불을 원하시면 취소 후 호스트에게 반드시 카톡으로 연락해 주세요. 앱에서 취소만 하면 환불이 자동으로 되지 않아요." : "취소하면 되돌릴 수 없어요.", okLabel:"예약 취소", cancelLabel:"돌아가기", danger:true, onOk: async () => {
+    S.dialog = {title:T("예약을 취소할까요?","Cancel this booking?"), body: paid ? T("취소하면 되돌릴 수 없어요.\n\n⚠️ 환불을 원하시면 취소 후 호스트에게 반드시 카톡으로 연락해 주세요. 앱에서 취소만 하면 환불이 자동으로 되지 않아요.","This can't be undone.\n\n⚠️ For a refund, please contact the host after cancelling. Cancelling in the app does not refund you automatically.") : T("취소하면 되돌릴 수 없어요.","This can't be undone."), okLabel:T("예약 취소","Cancel booking"), cancelLabel:T("돌아가기","Go back"), danger:true, onOk: async () => {
       try{ const ok = await api.cancel(S.my.code, S.my.last4); if(ok){ S.my.result = await api.lookup(S.my.code,S.my.last4);
-          if(paid){ const txt = `[${S.content.name}] 예약 취소 · 환불 요청\n${prev.name}님 예약(${prev.code})을 앱에서 취소했어요.\n· 일정: ${fmtD(prev.check_in)} → ${fmtD(lastDay(prev.check_out))}\n환불 부탁드려요.`;
-            S.dialog = {title:"취소했어요. 이제 호스트에게 카톡으로 알려 주세요", body:"환불을 받으시려면 아래 문구를 복사해서 호스트 카톡방에 보내 주세요.", copyText:txt, okLabel:"복사하기", cancelLabel:"닫기", onOk:()=>copy(txt,"복사했어요. 호스트 카톡방에 붙여넣어 주세요")}; render(); return; }
-          toast("취소했어요"); } else toast("지금은 앱에서 취소할 수 없어요. 호스트에게 연락해 주세요"); }
+          if(paid){ const txt = EN() ? `[Sunlight House] Booking cancelled · refund request\nI cancelled ${prev.name}'s booking (${prev.code}) in the app.\n· Dates: ${fmtD(prev.check_in)} → ${fmtD(lastDay(prev.check_out))}\nPlease process my refund. Thank you.` : `[${S.content.name}] 예약 취소 · 환불 요청\n${prev.name}님 예약(${prev.code})을 앱에서 취소했어요.\n· 일정: ${fmtD(prev.check_in)} → ${fmtD(lastDay(prev.check_out))}\n환불 부탁드려요.`;
+            S.dialog = {title:T("취소했어요. 이제 호스트에게 카톡으로 알려 주세요","Cancelled. Now please let the host know"), body:T("환불을 받으시려면 아래 문구를 복사해서 호스트 카톡방에 보내 주세요.","To get a refund, copy the text below and send it to the host by KakaoTalk or email."), copyText:txt, okLabel:T("복사하기","Copy"), cancelLabel:T("닫기","Close"), onOk:()=>copy(txt,T("복사했어요. 호스트 카톡방에 붙여넣어 주세요","Copied. Paste it in your message to the host"))}; render(); return; }
+          toast(T("취소했어요","Cancelled")); } else toast(T("지금은 앱에서 취소할 수 없어요. 호스트에게 연락해 주세요","You can't cancel in the app right now. Please contact the host")); }
       catch(e){ toast(errMsg(e)); }
       render();
     }}; render();
@@ -3119,9 +3552,10 @@ const A = {
     try{ await api.block(s.in, s.out, note); S.admin.sel = {in:null,out:null}; await loadAdmin(); toast("날짜를 막았어요"); }
     catch(e){ toast(errMsg(e)); }
   },
+  edLang: el => { S.admin.edLang = el.dataset.l === "en" ? "en" : "ko"; render(); window.scrollTo(0,0); },
   ladd: el => {
     const arr = getPath(ensureDraft(), el.dataset.p), k = el.dataset.k;
-    arr.push(k==="str" ? "" : k==="lv" ? {label:"",value:""} : k==="tb" ? {title:"",body:""} : k==="proc" ? {step:"dot",title:"",body:""} : k==="am" ? {group:"기본 제공",icon:"dot",label:"",note:""} : {id:uid(),title:"",body:"",date:todayStr(),pinned:false});
+    arr.push(k==="str" ? "" : k==="lv" ? {label:"",value:""} : k==="tb" ? {title:"",body:""} : k==="proc" ? {step:"dot",title:"",body:""} : k==="am" ? {group:el.dataset.p.startsWith("en.")?"Included":"기본 제공",icon:"dot",label:"",note:""} : {id:uid(),title:"",body:"",date:todayStr(),pinned:false});
     markDirty(); render();
   },
   ldel: el => { getPath(S.admin.draft, el.dataset.p).splice(Number(el.dataset.i),1); markDirty(); render(); },
@@ -3240,7 +3674,7 @@ document.addEventListener("change", async e => {
       if(!el.checked) delete lk.checks[k];
       if(S.my.result && S.my.result.code === lk.code) S.my.result.checks = lk.checks;
       render();
-      try{ const ok = await api.saveChecks(lk.code, lk.last4, lk.checks); if(ok) toast("호스트에게 전달했어요"); else toast("저장하지 못했어요. 호스트에게 카톡으로 알려 주세요"); }
+      try{ const ok = await api.saveChecks(lk.code, lk.last4, lk.checks); if(ok) toast(T("호스트에게 전달했어요","Sent to the host")); else toast(T("저장하지 못했어요. 호스트에게 카톡으로 알려 주세요","Couldn't save. Please let the host know")); }
       catch(err){ toast(errMsg(err)); }
     } else { S.checks[k] = el.checked; LS.set("stay_checks", S.checks); render(); }
     return;
@@ -3266,14 +3700,16 @@ document.addEventListener("submit", async e => {
   const kind = f.dataset.form;
   if(kind === "book"){
     if(v.website) return;
-    if(!v.name.trim()){ toast("이름을 입력해 주세요"); return; }
-    if(!guestPhoneIntl(v.phone)){ toast("연락 가능한 휴대폰 번호를 정확히 적어 주세요 (한국 010… 또는 미국 번호)"); document.getElementById("bf-phone")?.focus(); return; }
+    if(!v.name.trim()){ toast(T("이름을 입력해 주세요","Please enter your name")); return; }
+    if(!guestPhoneIntl(v.phone)){ toast(T("연락 가능한 휴대폰 번호를 정확히 적어 주세요 (한국 010… 또는 미국 번호)","Please enter a valid mobile number (US or Korean)")); document.getElementById("bf-phone")?.focus(); return; }
+    if(EN() && (v.email||"").trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email.trim())){ toast("Please check your email address"); document.getElementById("bf-email")?.focus(); return; }
     const same = !(f.same && !f.same.checked);
-    if(!same && !(v.sname||"").trim()){ toast("머무시는 분 이름을 적어 주세요"); document.getElementById("bf-sname")?.focus(); return; }
-    if(!same && (v.sphone||"").trim() && !guestPhoneIntl(v.sphone)){ toast("머무시는 분 휴대폰 번호를 확인해 주세요"); document.getElementById("bf-sphone")?.focus(); return; }
+    if(!same && !(v.sname||"").trim()){ toast(T("머무시는 분 이름을 적어 주세요","Please enter the guest's name")); document.getElementById("bf-sname")?.focus(); return; }
+    if(!same && (v.sphone||"").trim() && !guestPhoneIntl(v.sphone)){ toast(T("머무시는 분 휴대폰 번호를 확인해 주세요","Please check the guest's mobile number")); document.getElementById("bf-sphone")?.focus(); return; }
     if(!same) v.message = `🏠 머무시는 분: ${v.sname.trim()}${(v.srel||"").trim()?` (${v.srel.trim()})`:""}${(v.sphone||"").trim()?` · ${v.sphone.trim()}`:""}` + (v.message.trim() ? "\n" + v.message : "");
     if(f.cleaning && f.cleaning.checked) v.message = "🧹 퇴실 청소 맡기기 신청 (청소비 15만 원)" + (v.message.trim() ? "\n" + v.message : "");
-    if(!f.rules.checked){ toast("'이용 안내 및 퇴실 전 지켜주셔야 할 사항'에 동의해 주세요"); document.getElementById("must")?.scrollIntoView({behavior:"smooth",block:"start"}); return; }
+    if(EN()) v.message = "🌐 EN · 영어로 신청" + ((v.email||"").trim() ? ` · ✉️ ${v.email.trim()}` : "") + (v.message.trim() ? "\n" + v.message : "");
+    if(!f.rules.checked){ toast(T("'이용 안내 및 퇴실 전 지켜주셔야 할 사항'에 동의해 주세요","Please agree to the house rules and check-out instructions")); document.getElementById("must")?.scrollIntoView({behavior:"smooth",block:"start"}); return; }
     S.sending = true; render();
     try{
       const r = await api.request({name:v.name.trim(), phone:v.phone, kakao:v.kakao.trim(), guests:Number(v.guests), check_in:S.sel.in, check_out:S.sel.out, message:v.message.trim()});
@@ -3289,20 +3725,20 @@ document.addEventListener("submit", async e => {
   }
   if(kind === "cklink"){
     const code = (v.code||"").trim().toUpperCase(), last4 = (v.last4||"").replace(/\D/g,"");
-    if(!code || last4.length !== 4){ toast("예약코드와 뒤 4자리를 입력해 주세요"); return; }
+    if(!code || last4.length !== 4){ toast(T("예약코드와 뒤 4자리를 입력해 주세요","Please enter your booking code and last 4 digits")); return; }
     S.ckLinking = true; render();
     try{
       const r = await api.lookup(code, last4);
-      if(!r) toast("일치하는 예약이 없어요. 코드와 번호를 다시 확인해 주세요");
-      else if(r.status !== "confirmed") toast("예약이 확정된 뒤부터 사용할 수 있어요");
+      if(!r) toast(T("일치하는 예약이 없어요. 코드와 번호를 다시 확인해 주세요","No matching booking. Please check the code and number"));
+      else if(r.status !== "confirmed") toast(T("예약이 확정된 뒤부터 사용할 수 있어요","Available once your booking is confirmed"));
       else {
         rememberMy(code, last4, r); setLinked(r, last4);
-        if(!S.linked) toast("지금은 이 예약의 퇴실 체크 기간이 아니에요");
+        if(!S.linked) toast(T("지금은 이 예약의 퇴실 체크 기간이 아니에요","The checklist isn't open for this booking right now"));
         else {
           const lk = S.linked; let add = false;
           Object.keys(S.checks || {}).forEach(k => { if(S.checks[k] && !lk.checks[k]){ lk.checks[k] = true; add = true; } });
           if(add){ try{ await api.saveChecks(lk.code, lk.last4, lk.checks); }catch(e){} }
-          toast("예약이 확인됐어요. 체크하시면 호스트에게 바로 전달돼요");
+          toast(T("예약이 확인됐어요. 체크하시면 호스트에게 바로 전달돼요","Booking found. Your checks will go straight to the host"));
         }
       }
     }catch(err){ toast(errMsg(err)); }
@@ -3310,7 +3746,7 @@ document.addEventListener("submit", async e => {
   }
   if(kind === "lookup"){
     const code = (v.code||"").trim().toUpperCase(), last4 = (v.last4||"").replace(/\D/g,"");
-    if(!code || last4.length !== 4){ toast("예약코드와 뒤 4자리를 입력해 주세요"); return; }
+    if(!code || last4.length !== 4){ toast(T("예약코드와 뒤 4자리를 입력해 주세요","Please enter your booking code and last 4 digits")); return; }
     openFromList(); doLookup(code,last4);
   }
   if(kind === "login" || kind === "signup"){
